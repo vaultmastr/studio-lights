@@ -43,7 +43,8 @@ void randomBytes(uint8_t *out, size_t n) { esp_fill_random(out, n); }
 }  // namespace mesh
 
 static const uint32_t RETRY_MIN_MS = 3000;   // first retry of a lost light
-static const uint32_t RETRY_MAX_MS = 20000;  // then back off to this, forever
+static const uint32_t RETRY_MAX_MS = 20000;  // then back off to this
+static const uint32_t RETRY_IDLE_MS = 60000; // a light that stays away (switched off) is tried once a minute
 static const uint32_t WRITE_GAP_MS = 20;     // min gap between packets to one light
 static const uint32_t SCAN_SECONDS = 6;
 static const char *OTA_BASE = "https://vaultmastr.github.io/studio-lights/firmware/hub/";
@@ -654,7 +655,7 @@ static void probePrefix(Light *l) {
 }
 
 // ---------- connecting ----------
-static uint32_t retryWait(Light *l) { return min<uint32_t>(RETRY_MAX_MS, RETRY_MIN_MS << min<uint32_t>(l->tries, 3)); }
+static uint32_t retryWait(Light *l) { return l->tries > 8 ? RETRY_IDLE_MS : min<uint32_t>(RETRY_MAX_MS, RETRY_MIN_MS << min<uint32_t>(l->tries, 3)); }
 
 static bool bleConnect(Light *l) {
   if (!l->client) {
@@ -826,7 +827,23 @@ static void reapForgotten() {
   markSave();
 }
 
+// USB serial rescue: type "reset-hotspot" to put the hotspot password back to the default.
+static void serialCommands() {
+  static String line;
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c != '\n' && c != '\r') { if (line.length() < 40) line += c; continue; }
+    line.trim();
+    if (line == "reset-hotspot") {
+      studionet::prefs.remove("appass"); studionet::startAp();
+      Serial.printf("Hotspot reset: 'StudioLights' password %s\n", studionet::apPass().c_str());
+    }
+    line = "";
+  }
+}
+
 void loop() {
+  serialCommands();
   pump();
   reapForgotten();
   absorbFound();
@@ -846,7 +863,7 @@ void loop() {
       Serial.printf("Lost %s\n", l->name.c_str());
     }
     if (!l->ctl) anyLost = true;
-    if (!l->ctl && !scanning && millis() - l->lastTry > retryWait(l)) {
+    if (!l->ctl && !scanning && !studionet::hotspotBusy() && millis() - l->lastTry > retryWait(l)) {
       l->lastTry = millis(); l->tries++;
       Serial.printf("Connecting %s…\n", l->name.c_str());
       if (l->kind == Kind::SmallRig) connectSmallRig(l); else connectNeewer(l);
@@ -867,7 +884,7 @@ void loop() {
     }
   }
   // A light that's been away a while may have come back at a new address: look around now and then.
-  if (anyLost && !scanning && millis() - lastScan > 90000) startScan();
+  if (anyLost && !scanning && !studionet::hotspotBusy() && millis() - lastScan > 90000) startScan();
 
   if (saveDirty && (int32_t)(millis() - saveAt) > 0) { saveDirty = false; saveLights(); }
   if (scanReady) { scanReady = false; ws.textAll(scanJson); }
