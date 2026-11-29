@@ -548,10 +548,10 @@ function stateOf(l) {
   if (l.status === 'wait' && l.progress != null) return { big: 'spin', label: 'Pairing', c: 'conn', text: l.error, prog: l.progress, act: 'Cancel', run: () => cancelConnect(l) };
   if (l.retrying) return { label: 'Out of range', c: 'bad', dim: true, text: l.connecting ? `Looking for ${n}…` : `Can't reach ${n}. Move closer, then scan.`, act: 'Scan again', run: retry, acc: true };
   if (l.status === 'wait') return { big: 'spin', label: 'Connecting', c: 'conn', text: l.error && !/^Connecting/.test(l.error) ? l.error : `Finding ${n}. Keep the phone near the light.`, act: 'Cancel', run: () => cancelConnect(l) };
+  if (l.cancelled) return { label: 'Not connected', c: 'mut', dim: true, text: '', act: 'Connect', run: retry };
   if (l.fatal && l instanceof SmallRigLight) return { label: 'Not paired', c: 'bad', dim: true, text: l.error, act: 'Pair again', run: retry, acc: true };
   if (l.fatal && l instanceof BleNeewerLight) return { label: 'Not a Neewer', c: 'bad', dim: true, text: l.error, act: 'Open settings', run: () => openLight(l, 'settings') };
   if (l.parked) return { label: 'Paused', c: 'mut', dim: true, text: 'Let go while the app was in the background. Comes back when you open the app.' };
-  if (l.cancelled) return { label: 'Not connected', c: 'mut', dim: true, text: '', act: 'Connect', run: retry };
   return { label: l instanceof HubLight ? 'Hub offline' : 'Not connected', c: 'bad', dim: true, text: l.error, act: isDirect(l) ? 'Try now' : null, run: retry };
 }
 function retryNow(l) { l.tries = 0; l.fatal = false; l.pairFails = 0; l.cancelled = false; l.wanted = true; l.connect?.(); }
