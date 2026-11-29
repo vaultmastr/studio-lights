@@ -30,6 +30,9 @@ function swatchColor(s) {
 
 // ---------- base light ----------
 const lights = new Map(); // id -> Light
+// A light's stable key: the hub's id for it (its Bluetooth MAC), so scenes, roles and colours
+// follow a light between the hub and direct Bluetooth. Direct-only lights use their own id.
+const keyOf = (l) => l.hubKey || l.id;
 class Light {
   constructor(id, name) {
     this.id = id; this.name = name; this.state = { ...DEFAULT_STATE };
@@ -53,7 +56,8 @@ class Light {
 const bleSaved = Object.fromEntries(Object.entries(store.get('sl.ble', {})).map(([k, v]) => [k.replace(/^ble:/, ''), v])); // deviceId -> { name, cfg, state }
 function saveBle() {
   const out = {};
-  for (const l of lights.values()) if (l instanceof BleNeewerLight) out[l.device.id] = { name: l.name, bleName: l.device.name || '', cfg: l.cfg, state: l.state };
+  for (const l of lights.values()) if (l instanceof BleNeewerLight) out[l.device.id] = { name: l.name, bleName: l.device.name || '', cfg: l.cfg, state: l.state, ...(l.hubKey ? { hubId: l.hubKey } : {}) };
+  for (const l of lights.values()) if (l.needsPick === 'ble') out[l.devId] = l.saved; // not picked yet: keep it
   store.set('sl.ble', out);
 }
 
@@ -62,7 +66,7 @@ class BleNeewerLight extends Light {
     const guess = guessNeewer(device.name);
     // "NW-20220014&00000000" style names mean nothing to a person, so start from the model name.
     super('ble:' + device.id, saved?.name || (/^NW-\d/.test(device.name || '') ? guess.model : (device.name || '').replace(/^NEEWER-/i, '')) || 'Neewer light');
-    this.device = device;
+    this.device = device; this.hubKey = saved?.hubId || ''; this.saved = saved || null;
     this.cfg = saved?.cfg || guess;
     this.state = { ...DEFAULT_STATE, ...(saved?.state || {}) };
     this.applyCaps();
@@ -134,13 +138,14 @@ const mesh = () => (meshNet ||= new MeshNet(store));
 const srSaved = store.get('sl.sr', {}); // deviceId -> { name, state }
 function saveSr() {
   const out = {};
-  for (const l of lights.values()) if (l instanceof SmallRigLight) out[l.device.id] = { name: l.name, bleName: l.device.name || '', state: l.state };
+  for (const l of lights.values()) if (l instanceof SmallRigLight) out[l.device.id] = { name: l.name, bleName: l.device.name || '', state: l.state, ...(l.hubKey ? { hubId: l.hubKey } : {}) };
+  for (const l of lights.values()) if (l.needsPick === 'sr') out[l.devId] = l.saved;
   store.set('sl.sr', out);
 }
 class SmallRigLight extends Light {
   constructor(device, saved) {
     super('sr:' + device.id, saved?.name || (device.name || '').replace(/^SmallRig[-_ ]*/i, '') || 'SmallRig light');
-    this.device = device;
+    this.device = device; this.hubKey = saved?.hubId || ''; this.saved = saved || null;
     this.state = { ...DEFAULT_STATE, ...(saved?.state || {}) };
     this.caps = { rgb: true, gm: true, cctMin: 2700, cctMax: 6500 };
     this.link = null; this.pending = null; this.writing = false; this.wanted = true;
@@ -360,16 +365,19 @@ function bleErrorText(e) {
 const isBrave = !!navigator.brave;
 const FLAG = (f) => `${isBrave ? 'brave' : 'chrome'}://flags/#${f}`;
 let flagsNeeded = [];
+// A saved light the browser can't hand back silently gets a card with a one-tap Reconnect
+// (it reopens the picker). Chrome and Brave hand them back when getDevices() is available.
+function placeholder(devId, saved, kind) {
+  const ph = new Light((kind === 'sr' ? 'sr:' : 'ble:') + devId, saved.name || 'Bluetooth light');
+  ph.state = { ...DEFAULT_STATE, ...saved.state }; ph.status = 'off'; ph.needsPick = kind; ph.editable = false;
+  ph.devId = devId; ph.saved = saved; ph.hubKey = saved.hubId || ''; ph.error = 'Tap “Reconnect lights” at the top.';
+  if (kind === 'ble' && saved.cfg) ph.cfg = saved.cfg;
+  if (kind === 'sr') ph.model = 'RC 60C';
+  ph.forget = () => { const m = kind === 'sr' ? srSaved : bleSaved; delete m[devId]; store.set(kind === 'sr' ? 'sl.sr' : 'sl.ble', m); lights.delete(ph.id); };
+  lights.set(ph.id, ph); render(ph);
+  return ph;
+}
 async function restoreBle() {
-  // A saved light the browser can't hand back silently gets a card with a one-tap Reconnect
-  // (it reopens the picker). Chrome and Brave hand them back when getDevices() is available.
-  const placeholder = (devId, saved, kind) => {
-    const ph = new Light((kind === 'sr' ? 'sr:' : 'ble:') + devId, saved.name || 'Bluetooth light');
-    ph.state = { ...DEFAULT_STATE, ...saved.state }; ph.status = 'off'; ph.needsPick = kind; ph.editable = false;
-    ph.devId = devId; ph.saved = saved; ph.error = 'Tap “Reconnect lights” at the top.';
-    ph.forget = () => { const m = kind === 'sr' ? srSaved : bleSaved; delete m[devId]; store.set(kind === 'sr' ? 'sl.sr' : 'sl.ble', m); lights.delete(ph.id); };
-    lights.set(ph.id, ph); render(ph);
-  };
   let devices = [];
   try { devices = navigator.bluetooth?.getDevices ? await navigator.bluetooth.getDevices() : []; } catch {}
   const savedN = Object.keys(bleSaved).length + Object.keys(srSaved).length;
@@ -385,13 +393,17 @@ async function restoreBle() {
       // advertising and never shows in a picker again, so take it straight from the browser instead.
       if (!looksNeewer(d.name) || lights.has('ble:' + d.id)) continue;
       blog(`adopting "${d.name}" from the browser's remembered devices`);
+      // A light copied from the hub that this browser already knows: no picking needed.
+      const hubDev = Object.keys(bleSaved).find((k) => k.startsWith('hub-') && !seen.has(k) && bleSaved[k].bleName && bleSaved[k].bleName === d.name);
+      if (hubDev) { bleSaved[d.id] = bleSaved[hubDev]; delete bleSaved[hubDev]; seen.add(hubDev); }
     }
     seen.add(d.id);
     const l = new BleNeewerLight(d, bleSaved[d.id]);
     lights.set(l.id, l); render(l); l.connect();
   }
-  for (const [id, saved] of Object.entries(bleSaved)) if (!seen.has(id)) placeholder(id, saved, 'ble');
-  for (const [id, saved] of Object.entries(srSaved)) if (!seen.has(id)) placeholder(id, saved, 'sr');
+  for (const [id, saved] of Object.entries(bleSaved)) if (!seen.has(id) && !lights.has('ble:' + id)) placeholder(id, saved, 'ble');
+  for (const [id, saved] of Object.entries(srSaved)) if (!seen.has(id) && !lights.has('sr:' + id)) placeholder(id, saved, 'sr');
+  saveBle();
   updateRepick();
 }
 
@@ -424,15 +436,21 @@ async function repickNext() {
     // Bluefy can miss lights with name filters, so the iPhone gets the full list.
     const iosFilters = [...NEEWER_NAMES.map((namePrefix) => ({ namePrefix })), ...(left.some((l) => l.needsPick === 'sr') ? [{ services: [SMALLRIG.prov] }, { services: [SMALLRIG.proxy] }] : [])];
     device = await pickDevice({ filters: IOS ? iosFilters : filters, optionalServices });
-  } catch (e) { if (!/cancel/i.test(e.message)) notice(bleErrorText(e), true); return; }
+  } catch (e) {
+    if (!/cancel/i.test(e.message)) notice(bleErrorText(e), true);
+    else if (left.some((l) => l.hubKey)) notice('Light not in the list? While the hub is on it stays connected to your lights, and connected lights hide. Unplug the hub, wait 5 seconds, then tap Reconnect again.', true);
+    return;
+  }
   const ph = left.find((l) => l.devId === device.id) || left.find((l) => l.saved.bleName && l.saved.bleName === device.name)
     || left.find((l) => l.needsPick === (/smallrig|^RC[ -]?\d/i.test(device.name || '') ? 'sr' : 'ble')) || left[0];
   const isSr = ph.needsPick === 'sr', saved = ph.saved;
   const bag = isSr ? srSaved : bleSaved;
   delete bag[ph.devId]; bag[device.id] = saved;
+  const spot = ph.el?.nextSibling || null; // keep the card where it was
   lights.delete(ph.id); ph.el?.remove();
   const l = isSr ? new SmallRigLight(device, saved) : new BleNeewerLight(device, saved);
-  lights.set(l.id, l); render(l); isSr ? saveSr() : saveBle(); l.connect();
+  lights.set(l.id, l); render(l); if (spot && l.el) spot.parentNode?.insertBefore(l.el, spot);
+  isSr ? saveSr() : saveBle(); l.connect();
   updateRepick();
 }
 
@@ -453,9 +471,11 @@ class Hub {
     return `ws://${a}/ws`;
   }
   open() {
-    try { this.ws = new WebSocket(this.url()); } catch (e) { return notice(`Can't open ${this.addr}: ${e.message}`); }
-    this.ws.onopen = () => { this.ok = true; this.warned = false; clearTimeout(this.lostT); renderHubs(); };
+    let ws;
+    try { ws = this.ws = new WebSocket(this.url()); } catch (e) { return notice(`Can't open ${this.addr}: ${e.message}`); }
+    this.ws.onopen = () => { this.ok = true; this.warned = false; clearTimeout(this.lostT); this.send({ t: 'export' }); this.ping(); renderHubs(); };
     this.ws.onclose = () => {
+      if (ws !== this.ws) return; // replaced by a fresh socket already
       this.ok = false; renderHubs();
       // Still unreachable after a few seconds: almost always the phone and hub are on different Wi-Fi.
       clearTimeout(this.lostT);
@@ -463,18 +483,43 @@ class Hub {
         if (this.ok || hubs.get(this.addr) !== this) return;
         this.warned = true;
         const last = store.get('sl.hubwifi', null);
-        notice(`Can't reach the hub. Your phone and the hub are probably on different Wi-Fi. Switch your phone to ${last?.wifi ? '“' + last.wifi + '” (the hub’s Wi-Fi) or ' : ''}“StudioLights” (password studiolights).`, true);
+        notice(`Can't reach the hub. Your phone and the hub are probably on different Wi-Fi. Switch your phone to ${last?.wifi ? '“' + last.wifi + '” (the hub’s Wi-Fi) or ' : ''}“StudioLights” (${last?.appass === '' ? 'no password' : 'password ' + (last?.appass || 'abcd1234')}).`, true);
       }, 6000);
       for (const id of this.known) lights.get(id)?.setStatus('off', 'Hub offline');
-      if (hubs.get(this.addr) === this) setTimeout(() => this.open(), 3000);
+      clearTimeout(this.pingT);
+      if (hubs.get(this.addr) === this) setTimeout(() => this.open(), 1000);
     };
     this.ws.onmessage = (ev) => { try { this.onMsg(JSON.parse(ev.data)); } catch {} };
   }
   send(obj) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(obj)); }
+  // Heartbeat: measures the link and replaces a socket that died quietly (phone slept, Wi-Fi
+  // hiccup) within seconds instead of leaving sliders that do nothing.
+  ping() {
+    clearTimeout(this.pingT);
+    if (this.ws?.readyState !== 1) return;
+    const n = (this.pingN = (this.pingN || 0) + 1); this.pingAt = performance.now(); this.send({ t: 'ping', n });
+    this.pingT = setTimeout(() => {
+      if (this.pongN === n) return this.ping();
+      if (!this.hasPong) return this.ping(); // older hubs never answer: don't treat that as dead
+      blog(`${this.name}: no answer in 3 s, reconnecting`);
+      const dead = this.ws; dead.onclose?.(); this.ws = null; try { dead.close(); } catch {}
+    }, 3000);
+  }
   onMsg(m) {
+    if (m.t === 'pong') {
+      this.hasPong = true; this.pongN = m.n; this.rtt = Math.round(performance.now() - this.pingAt);
+      clearTimeout(this.pingT); this.pingT = setTimeout(() => this.ping(), 4000);
+      if ($('#dlgHubs').open) { const r = $('#hubList .rtt'); if (r) r.textContent = `Link ${this.rtt} ms`; }
+      return;
+    }
+    if (m.t === 'export') { this.exp = m; return; }
     if (m.t === 'hello') { this.name = m.name || this.addr; this.info = m; renderHubs(); if ($('#dlgHubs').open) openHubs(); }
+    if (m.t === 'scenes' && Array.isArray(m.scenes)) {
+      // The hub's list wins, but scenes saved here before the hub had any are handed to it.
+      if (!m.scenes.length && scenes.length) this.send({ t: 'scenes', scenes }); else { scenes = m.scenes; saveScenes(true); }
+    }
     if (m.t === 'wifilist') { this.wifiList = m.nets.sort((a, b) => b.rssi - a.rssi); if ($('#dlgHubs').open) openHubs(); }
-    if (m.t === 'hello' && m.online) store.set('sl.hubwifi', { wifi: m.wifi, ip: m.ip });
+    if (m.t === 'hello') { const prev = store.get('sl.hubwifi', {}) || {}; store.set('sl.hubwifi', { ...prev, ...(m.online ? { wifi: m.wifi, ip: m.ip } : {}), ...(m.appass != null ? { appass: m.appass } : {}) }); }
     if (m.t === 'update') { this.updating = !m.done; notice(`${this.name}: ${m.msg}`, true); if ($('#dlgHubs').open) openHubs(); }
     if (m.t === 'lights') {
       const seen = new Set();
@@ -489,7 +534,9 @@ class Hub {
     const id = `hub:${this.addr}:${r.id}`;
     let l = lights.get(id);
     if (!l) { l = new HubLight(id, this, r.id); lights.set(id, l); }
-    l.name = r.name; l.kind = r.kind; l.caps = r.caps; l.cfg = r.cfg || null; l.mac = r.mac || '';
+    l.name = r.name; l.kind = r.kind; l.caps = r.caps; l.cfg = r.cfg || null; l.mac = r.mac || ''; l.bleName = r.bleName || ''; l.hubKey = r.id;
+    l.rssi = r.connected ? r.rssi || 0 : 0;
+    l.hubMeta = { ...(r.role != null ? { role: r.role } : {}), ...(r.tag ? { tag: r.tag } : {}) }; l.model = r.kind === 'smallrig' ? 'RC 60C' : '';
     if (!l.dragging) Object.assign(l.state, r.state || {});
     l.status = r.connected ? 'ok' : 'wait'; l.error = r.connected ? '' : (r.error || 'Hub is connecting…');
     l.progress = r.progress ?? null; l.retrying = !r.connected && /Not reachable/.test(r.error || '');
@@ -545,6 +592,28 @@ function brandOf(l) {
   if (l instanceof HubLight) return l.kind === 'rc60b' ? 'RC 60B' : l.kind === 'smallrig' ? 'SmallRig · hub' : 'Neewer · hub';
   return 'Light';
 }
+// Each light's identity: a role badge and a tag colour, so lights are told apart at a glance.
+const TAGS = ['#5B8CFF', '#A78BFA', '#F472B6', '#2DD4BF', '#A3E635', '#38BDF8', '#D6C29B', '#E5E7EB'];
+const ROLES = ['KEY', 'FILL', 'BACK', 'HAIR', 'BG', 'PRAC'];
+const metaStore = store.get('sl.meta', {});
+const guessRole = (name) => { const n = (name || '').toLowerCase(); return n.includes('key') ? 'KEY' : n.includes('fill') ? 'FILL' : n.includes('hair') ? 'HAIR' : /back(?!drop)|rim/.test(n) ? 'BACK' : /backdrop|background|bg/.test(n) ? 'BG' : /prac/.test(n) ? 'PRAC' : ''; };
+function metaOf(l) {
+  const m = { ...(metaStore[l.id] || {}), ...(metaStore[keyOf(l)] || {}), ...(l.hubMeta || {}) };
+  if (!m.tag) { let h = 0; for (const c of l.id) h = (h * 31 + c.charCodeAt(0)) >>> 0; m.tag = TAGS[h % TAGS.length]; }
+  if (m.role == null) m.role = guessRole(l.name);
+  return m;
+}
+function setMeta(l, patch) {
+  metaStore[keyOf(l)] = { ...(metaStore[keyOf(l)] || {}), ...patch }; store.set('sl.meta', metaStore);
+  if (l instanceof HubLight) { l.hubMeta = { ...(l.hubMeta || {}), ...patch }; l.hub.send({ t: 'config', id: l.remoteId, ...patch }); }
+  render(l);
+}
+async function flashLight(l) {
+  const keep = { ...l.state };
+  for (const bri of [100, 3, 100, 3, 100, 3]) { l.set({ on: true, bri }); await sleep(320); }
+  l.set(keep);
+}
+const modelOf = (l) => (l.cfg?.model && !/^Neewer light$/.test(l.cfg.model) ? l.cfg.model : l.model || '');
 const modeOf = (l) => (l.state.mode === 'hsi' && l.caps.rgb ? `Hue ${l.state.hue}°` : clampK(l, l.state.cct) + 'K');
 
 // Status label, colour and the one thing to do about it. Always a text label, never colour alone.
@@ -554,18 +623,20 @@ const ICON = {
 };
 function stateOf(l) {
   const n = l.name, retry = () => retryNow(l);
+  if (l.needsPick && l.devId?.startsWith('hub-')) return { label: 'Pick once', c: 'conn', text: `Copied from the hub. Tap below and pick ${n} in the Bluetooth list. Only needed the first time. If the hub is on, unplug it first.`, act: 'Pick it', run: repickNext, acc: true };
   if (l.needsPick) return { label: 'Forgotten', c: 'bad', text: `Your browser forgot ${n} when the page reloaded. One tap brings it back.`, act: 'Reconnect', run: repickNext, acc: true };
   if (l.needsRepick) return { label: 'Almost paired', c: 'conn', text: l.error, act: 'Pick it again', run: () => addBleLight(false, 'smallrig'), acc: true };
-  if (l.status === 'ok') return { ok: true, label: 'Connected', c: 'ok', text: l.error || '' };
+  if (l.status === 'ok' && l.rssi && l.rssi < -84) return { ok: true, label: 'Weak signal', c: 'conn', text: l.error || `${n} is at the edge of the hub's range (${l.rssi} dBm). It may lag or drop. Move the hub closer to it.` };
+  if (l.status === 'ok') return { ok: true, label: l.rssi ? (l.rssi > -70 ? 'Strong signal' : 'Good signal') : 'Connected', c: 'ok', text: l.error || '' };
   if (l.status === 'wait' && /Reconnect/.test(l.error)) return { big: 'recon', label: 'Reconnecting', c: 'recon', text: 'Signal dropped. Trying again automatically.', act: 'Retry now', run: retry, acc: true };
   if (l.status === 'wait' && l.progress != null) return { big: 'spin', label: 'Pairing', c: 'conn', text: l.error, prog: l.progress, act: isDirect(l) ? 'Cancel' : null, run: () => cancelConnect(l) };
-  if (l.retrying) return { label: 'Out of range', c: 'bad', dim: true, text: l.connecting ? `Looking for ${n}…` : `Can't reach ${n}. Move closer, then scan.`, act: 'Scan again', run: retry, acc: true };
+  if (l.retrying) return { label: 'Out of range', c: 'bad', dim: true, text: l.connecting ? `Looking for ${n}…` : (isDirect(l) && l.hubKey ? `Can't reach ${n}. If the hub is on, it's holding this light: unplug the hub to control it from here.` : `Can't reach ${n}. Move closer, then scan.`), act: 'Scan again', run: retry, acc: true };
   if (l.status === 'wait') return { big: 'spin', label: 'Connecting', c: 'conn', text: l.error && !/^Connecting/.test(l.error) ? l.error : `Finding ${n}. Keep the phone near the light.`, act: isDirect(l) ? 'Cancel' : null, run: () => cancelConnect(l) };
   if (l.cancelled) return { label: 'Not connected', c: 'mut', dim: true, text: '', act: 'Connect', run: retry };
   if (l.fatal && l instanceof SmallRigLight) return { label: 'Not paired', c: 'bad', dim: true, text: l.error, act: 'Pair again', run: retry, acc: true };
   if (l.fatal && l instanceof BleNeewerLight) return { label: 'Not a Neewer', c: 'bad', dim: true, text: l.error, act: 'Open settings', run: () => openLight(l, 'settings') };
   if (l.parked) return { label: 'Paused', c: 'mut', dim: true, text: 'Let go while the app was in the background. Comes back when you open the app.' };
-  return { label: l instanceof HubLight ? 'Hub offline' : 'Not connected', c: 'bad', dim: true, text: l.error, act: isDirect(l) ? 'Try now' : null, run: retry };
+  return { label: l instanceof HubLight ? 'Hub offline' : 'Not connected', c: 'bad', dim: true, text: isDirect(l) && l.hubKey && !l.error ? `If the hub is on, it's holding ${n}. Unplug the hub to control it from here.` : l.error, act: isDirect(l) ? 'Try now' : null, run: retry };
 }
 function retryNow(l) { l.tries = 0; l.fatal = false; l.pairFails = 0; l.cancelled = false; l.wanted = true; l.connect?.(); }
 function cancelConnect(l) {
@@ -607,9 +678,13 @@ function render(l) {
     $('#lights').append(l.el);
   }
   const el = l.el, s = l.state, st = stateOf(l), on = s.on && !st.dim && !l.needsPick;
+  const meta = metaOf(l);
+  el.style.setProperty('--id', meta.tag);
+  $('.role', el).textContent = meta.role || '';
   $('.nm', el).textContent = l.name;
-  $('.bm', el).textContent = st.big ? brandOf(l) : `${brandOf(l)} · ${modeOf(l)}`;
-  const sw = $('.sw', el); sw.style.background = swatchOf(s); sw.style.opacity = on && st.ok ? 1 : 0.3;
+  const model = modelOf(l);
+  $('.bm', el).textContent = (model ? model + ' · ' : '') + brandOf(l) + (st.big || model ? '' : ' · ' + modeOf(l));
+  const sw = $('.sw', el); sw.style.background = swatchOf(s); sw.style.opacity = on && st.ok ? 1 : 0.3; sw.setAttribute('aria-label', 'Light colour now: ' + modeOf(l));
   paintStat($('.stat', el), st);
   $('.stat', el).hidden = !!st.big;
   const big = $('.bigst', el); big.hidden = !st.big;
@@ -621,6 +696,7 @@ function render(l) {
   paintFix($('.fix', el), st.ok ? { text: st.text } : st);
   if (l === selected) renderDetail();
   refreshEmpty();
+  renderScenes();
 }
 
 // ---------- faders: drag or tap anywhere on the track ----------
@@ -686,7 +762,8 @@ function renderDetail() {
   const s = l.state, c = l.caps, st = stateOf(l), mode = c.rgb ? s.mode : 'cct';
   const ed = l.editable && !l.needsPick, on = s.on && !st.dim;
   D('dName').textContent = l.name;
-  D('dBrand').textContent = brandOf(l);
+  { const m = metaOf(l); D('vLight').style.setProperty('--id', m.tag); D('dRole').textContent = m.role || ''; D('dRole').style.setProperty('--id', m.tag); }
+  D('dBrand').textContent = (modelOf(l) ? modelOf(l) + ' · ' : '') + brandOf(l);
   paintStat(D('dStat'), st);
   paintTog(D('dPower'), on, canSwitch(l), `${l.name} on or off`);
   paintFix(D('dFix'), st.ok ? { text: st.text } : st);
@@ -747,6 +824,19 @@ D('dColP').innerHTML = COLOUR_PRESETS.map(([n, h]) => `<button data-hue="${h}"><
 D('dColP').onclick = (e) => { const b = e.target.closest('button'); if (b) edit({ hue: +b.dataset.hue, sat: 100, mode: 'hsi' }); };
 
 // ---------- settings for one light (inline, no pop-ups) ----------
+function paintIdentity(l) {
+  const m = metaOf(l);
+  D('sRoles').innerHTML = ''; D('sTags').innerHTML = '';
+  for (const r of ['', ...ROLES]) {
+    const b = document.createElement('button'); b.textContent = r || 'NONE'; b.setAttribute('aria-pressed', String((m.role || '') === r));
+    b.onclick = () => { setMeta(l, { role: r }); paintIdentity(l); }; D('sRoles').append(b);
+  }
+  TAGS.forEach((c, i) => {
+    const b = document.createElement('button'); b.style.setProperty('--c', c); b.setAttribute('aria-label', 'Tag colour ' + (i + 1)); b.setAttribute('aria-pressed', String(m.tag === c));
+    b.onclick = () => { setMeta(l, { tag: c }); paintIdentity(l); }; D('sTags').append(b);
+  });
+}
+D('sFlash').onclick = async () => { const l = selected; if (!l || !l.editable) return; D('sFlash').disabled = true; D('sFlash').textContent = 'Flashing…'; await flashLight(l); D('sFlash').disabled = false; D('sFlash').textContent = 'Flash this light to find it'; };
 const neewerLike = (l) => l instanceof BleNeewerLight || (l instanceof HubLight && l.cfg);
 function fillSettingsStatus() {
   const l = selected; if (!l) return;
@@ -760,6 +850,7 @@ function fillSettingsStatus() {
 }
 function fillSettings() {
   const l = selected; if (!l) return;
+  paintIdentity(l);
   D('sName').value = l.name; D('sSave').textContent = 'Save name';
   D('sForgetIdle').hidden = false; D('sForgetAsk').hidden = true;
   fillSettingsStatus();
@@ -838,6 +929,85 @@ async function findProtocol(l, f) {
     : 'None worked. Tell me the model and I will look into it.';
 }
 
+// ---------- scenes: every light's settings under a name, back in one tap ----------
+// Kept in this browser and, when a hub is connected, on the hub too, so every phone sees them.
+let scenes = store.get('sl.scenes', []);
+let sceneEdit = false;
+const SCENE_KEYS = ['on', 'mode', 'bri', 'cct', 'gm', 'hue', 'sat'];
+const pick = (st) => Object.fromEntries(SCENE_KEYS.map((k) => [k, st[k]]));
+function saveScenes(fromHub = false) {
+  store.set('sl.scenes', scenes);
+  if (!fromHub) for (const h of hubs.values()) h.send({ t: 'scenes', scenes });
+  renderScenes();
+}
+function lightsByKey() {
+  const m = new Map();
+  for (const l of lights.values()) if (!m.has(keyOf(l)) || m.get(keyOf(l)).needsPick) m.set(keyOf(l), l);
+  return m;
+}
+function sceneMatches(sc) {
+  const by = lightsByKey();
+  const ids = Object.keys(sc.lights).filter((id) => by.has(id) && !by.get(id).needsPick);
+  if (!ids.length) return false;
+  return ids.every((id) => {
+    const a = by.get(id).state, b = sc.lights[id];
+    if (a.on !== b.on) return false;
+    if (!b.on) return true;
+    if (a.bri !== b.bri || a.mode !== b.mode) return false;
+    return b.mode === 'hsi' ? a.hue === b.hue && a.sat === b.sat : a.cct === b.cct && (a.gm || 0) === (b.gm || 0);
+  });
+}
+function applyScene(sc) {
+  const by = lightsByKey();
+  for (const [id, st] of Object.entries(sc.lights)) {
+    const l = by.get(id); if (!l || !l.editable || l.needsPick) continue;
+    delete l.trim; l.set({ ...st });
+  }
+  renderScenes();
+}
+let scenesT;
+function renderScenes() {
+  clearTimeout(scenesT); scenesT = setTimeout(paintScenes, 30); // many lights render at once: paint once
+}
+function paintScenes() {
+  const box = $('#scenes'); if (!box) return;
+  $('#scenesSec').hidden = !lights.size;
+  box.innerHTML = '';
+  for (const sc of scenes) {
+    const b = document.createElement('button'); b.className = 'scene' + (sceneEdit ? ' del' : '');
+    b.append(sceneEdit ? `Delete ${sc.name}` : sc.name);
+    if (!sceneEdit) {
+      b.setAttribute('aria-pressed', String(sceneMatches(sc)));
+      const dots = document.createElement('span'); dots.className = 'dots'; dots.setAttribute('aria-hidden', 'true');
+      for (const st of Object.values(sc.lights).filter((x) => x.on).slice(0, 4)) { const i = document.createElement('i'); i.style.background = swatchOf(st); dots.append(i); }
+      b.append(dots);
+    }
+    b.onclick = () => {
+      if (!sceneEdit) return applyScene(sc);
+      scenes = scenes.filter((x) => x !== sc); saveScenes();
+      notice(`Deleted “${sc.name}”.`, false, { label: 'Undo', run: () => { scenes.push(sc); saveScenes(); } });
+    };
+    box.append(b);
+  }
+  if (!sceneEdit) {
+    const add = document.createElement('button'); add.className = 'scene add'; add.textContent = '+ Save scene';
+    add.onclick = () => { $('#scSave').hidden = false; $('#scName').value = ''; $('#scName').focus(); };
+    box.append(add);
+  }
+  $('#scEdit').hidden = !scenes.length && !sceneEdit;
+  $('#scEdit').textContent = sceneEdit ? 'Done' : 'Edit';
+}
+$('#scEdit').onclick = () => { sceneEdit = !sceneEdit; paintScenes(); };
+$('#scCancel').onclick = () => ($('#scSave').hidden = true);
+$('#scName').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#scSaveBtn').click(); } };
+$('#scSaveBtn').onclick = () => {
+  const name = $('#scName').value.trim(); if (!name) return $('#scName').focus();
+  const sc = { name, lights: {} };
+  for (const l of lights.values()) if (l.editable && !l.needsPick) sc.lights[keyOf(l)] = pick(l.state);
+  scenes = [...scenes.filter((x) => x.name !== name), sc];
+  $('#scSave').hidden = true; saveScenes();
+};
+
 // ---------- list chrome: summary, master, banners ----------
 const reachable = () => [...lights.values()].filter((l) => l.editable && !l.needsPick && l.status === 'ok');
 function refreshEmpty() {
@@ -904,7 +1074,8 @@ function openHubs() {
     card.style.cssText = 'padding:14px;display:flex;flex-direction:column;gap:12px;margin-bottom:10px';
     const head = el('div'); head.style.cssText = 'display:flex;align-items:center;gap:10px';
     head.innerHTML = `<span class="stat" style="--c:var(--${h.ok ? 'ok' : 'bad'})"><i></i><span>${h.ok ? 'Connected' : 'Offline'}</span></span>`;
-    const nm = el('b', null, h.name); nm.style.flex = '1'; head.append(nm, el('span', 'lede', i.version ? 'v ' + i.version : ''));
+    const nm = el('b', null, h.name); nm.style.flex = '1';
+    head.append(nm, Object.assign(el('span', 'lede rtt', h.ok && h.rtt != null ? `Link ${h.rtt} ms` : ''), { style: 'white-space:nowrap' }), el('span', 'lede', i.version ? 'v ' + i.version : ''));
     card.append(head);
     const where = i.online
       ? `On “${i.wifi}” at ${i.ip}. On that Wi-Fi, open http://studiolights.local (or http://${i.ip}). It also keeps its own “StudioLights” Wi-Fi (http://192.168.4.1).`
@@ -954,11 +1125,113 @@ function openHubs() {
     const scan = el('button', 'btn', 'Look for lights'); scan.disabled = !h.ok;
     scan.onclick = () => { h.send({ t: 'scan' }); $('#dlgHubs').close(); notice('The hub is looking for lights. New ones appear by themselves, SmallRig lights pair by themselves.'); };
     two.append(upd, scan); card.append(two);
+    if (i.appass != null) {
+      card.append(el('div', 'eyebrow', 'The hub’s own Wi-Fi'));
+      card.append(el('p', 'lede', `Name “StudioLights”, ${i.appass ? `password “${i.appass}”` : 'no password'}. Change it below (8+ characters, or blank for none). Phones already joined need to join again with the new one.`));
+      const f = el('div'); f.style.cssText = 'display:flex;gap:10px';
+      f.innerHTML = '<input class="small" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" style="flex:1" placeholder="Blank = no password">';
+      const pw = f.querySelector('input'); pw.value = i.appass;
+      const set = el('button', 'btn', 'Save'); set.disabled = !h.ok;
+      set.onclick = () => {
+        const v = pw.value.trim();
+        if (v && v.length < 8) return notice('Wi-Fi passwords need at least 8 characters (that’s a Wi-Fi rule). Try “abcd1234”, or leave it blank for none.', true);
+        h.send({ t: 'appass', pass: v });
+        notice(`Saved. The hub’s Wi-Fi restarts now. If your phone is on StudioLights, rejoin it ${v ? `with “${v}”` : '(no password)'}.`, true);
+      };
+      f.append(set); card.append(f);
+    }
+    card.append(el('div', 'eyebrow', 'Use without the hub'));
+    card.append(el('p', 'lede', 'To run these lights straight from Bluefy with the hub off: tap below, then paste into Bluefy’s address bar. Lights, names, colours, scenes and the SmallRig pairing come across. Do it again after adding a light.'));
+    const cp = el('button', 'btn', 'Copy setup for Bluefy'); cp.disabled = !h.ok; cp.onclick = () => copySetup(h);
+    card.append(cp);
     if (!servedByHub) { const rm = el('button', 'btn danger', 'Remove hub from this app'); rm.onclick = () => { h.close(); openHubs(); }; card.append(rm); }
     list.append(card);
   }
   if (!hubs.size) list.append(el('p', 'lede', 'No hub added.'));
   if (!$('#dlgHubs').open) $('#dlgHubs').showModal();
+}
+
+// ---------- same lights without the hub ----------
+// The hub's page (http://studiolights.local) and the Bluefy app (https://…github.io) are two
+// separate sites to the phone, so neither can read the other's storage. The hub's page packs
+// everything into a link; opening it in Bluefy fills that app in. Bluefy also tries to read the
+// hub by itself whenever the hub is reachable.
+const APP_URL = 'https://vaultmastr.github.io/studio-lights/';
+const b64u = (str) => btoa(String.fromCharCode(...new TextEncoder().encode(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));
+function setupOf(h) {
+  const out = { v: 1, lights: [], scenes, mesh: h.exp?.mesh || null };
+  for (const l of lights.values()) {
+    if (!(l instanceof HubLight) || l.hub !== h || l.kind === 'rc60b') continue;
+    const m = metaOf(l);
+    out.lights.push({ id: l.remoteId, kind: l.kind, name: l.name, ble: l.bleName || '', mac: l.mac || '', ...(l.cfg ? { cfg: l.cfg } : {}), state: pick(l.state), role: m.role, tag: m.tag });
+  }
+  return out;
+}
+function importSetup(b) {
+  let added = 0, changed = 0;
+  if (b.mesh && mesh().adoptHub(b.mesh)) changed++;
+  const used = new Set();
+  for (const r of b.lights || []) {
+    // The hub knows each light's MAC from Bluetooth; a phone never sees it, and newer Neewers need it.
+    if (r.cfg && !r.cfg.mac && r.mac) r.cfg = { ...r.cfg, mac: r.mac.toUpperCase() };
+    const sr = r.kind === 'smallrig', bag = sr ? srSaved : bleSaved, pre = sr ? 'sr:' : 'ble:';
+    const prevMeta = JSON.stringify(metaStore[r.id] || {});
+    metaStore[r.id] = { ...(metaStore[r.id] || {}), ...(r.role != null ? { role: r.role } : {}), ...(r.tag ? { tag: r.tag } : {}) };
+    if (JSON.stringify(metaStore[r.id]) !== prevMeta) changed++;
+    // Already here? Same hub id first, then the same Bluetooth name (or the one SmallRig).
+    let dev = Object.keys(bag).find((k) => bag[k]?.hubId === r.id)
+      || Object.keys(bag).find((k) => !bag[k]?.hubId && !used.has(k) && (sr || (r.ble && bag[k]?.bleName === r.ble)));
+    const isNew = !dev; dev ||= 'hub-' + r.id; used.add(dev);
+    const old = bag[dev] || {};
+    bag[dev] = { ...old, name: r.name, bleName: r.ble || old.bleName || '', hubId: r.id, ...(r.cfg ? { cfg: r.cfg } : {}), state: old.state || r.state };
+    const live = lights.get(pre + dev);
+    if (live) {
+      if (live.name !== r.name || live.hubKey !== r.id) changed++;
+      live.name = r.name; live.hubKey = r.id; live.saved = bag[dev];
+      if (r.cfg && live instanceof BleNeewerLight) { live.cfg = r.cfg; live.applyCaps(); }
+      render(live);
+    } else if (isNew) { placeholder(dev, bag[dev], sr ? 'sr' : 'ble'); added++; }
+  }
+  store.set('sl.meta', metaStore); store.set('sl.ble', bleSaved); store.set('sl.sr', srSaved);
+  if (Array.isArray(b.scenes) && JSON.stringify(b.scenes) !== JSON.stringify(scenes)) { scenes = b.scenes; store.set('sl.scenes', scenes); changed++; }
+  renderScenes(); updateRepick(); refreshEmpty();
+  for (const l of lights.values()) render(l);
+  return { added, changed };
+}
+async function copyText(text) {
+  try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch {}
+  const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  document.body.append(ta); ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
+  let ok = false; try { ok = document.execCommand('copy'); } catch {}
+  ta.remove(); return ok;
+}
+async function copySetup(h) {
+  if (!h.exp) { h.send({ t: 'export' }); await sleep(800); }
+  if (!h.exp) return notice('The hub needs the latest update for this. Tap Update hub first.', true);
+  const link = APP_URL + '#setup=' + b64u(JSON.stringify(setupOf(h)));
+  if (await copyText(link)) notice('Copied. Now open Bluefy, tap its address bar, paste and go. Your lights, names, colours, scenes and the SmallRig pairing appear there. The link holds your SmallRig keys, so keep it to yourself.', true);
+  else prompt('Copy this, then paste it into Bluefy’s address bar:', link);
+}
+// Bluefy, on the same Wi-Fi as the hub: try to read the hub directly. Browsers usually block this
+// from an https page; when they do, nothing happens and the copied link does the job instead.
+function trySilentSync() {
+  if (location.protocol !== 'https:' || !navigator.bluetooth) return;
+  for (const addr of ['studiolights.local', '192.168.4.1']) {
+    let ws; try { ws = new WebSocket(`ws://${addr}/ws`); } catch { continue; }
+    const got = { lights: null, scenes: null, exp: null };
+    const done = () => {
+      if (!got.lights || !got.exp) return;
+      try { ws.close(); } catch {}
+      const b = { v: 1, mesh: got.exp.mesh, scenes: got.scenes || scenes, lights: got.lights.filter((r) => r.kind !== 'rc60b').map((r) => ({ id: r.id, kind: r.kind, name: r.name, ble: r.bleName || '', mac: r.mac || '', cfg: r.cfg, state: r.state, role: r.role, tag: r.tag })) };
+      const res = importSetup(b);
+      if (res.added || res.changed) notice(`Synced with the hub: ${b.lights.length} light${b.lights.length === 1 ? '' : 's'}, ${b.scenes.length} scene${b.scenes.length === 1 ? '' : 's'}.`);
+    };
+    ws.onopen = () => ws.send(JSON.stringify({ t: 'export' }));
+    ws.onmessage = (ev) => { try { const m = JSON.parse(ev.data); if (m.t === 'lights') got.lights = m.lights; if (m.t === 'scenes') got.scenes = m.scenes; if (m.t === 'export') got.exp = m; done(); } catch {} };
+    ws.onerror = () => {};
+    setTimeout(() => { try { ws.close(); } catch {} }, 8000);
+  }
 }
 
 // ---------- raw BLE explorer ----------
@@ -1048,7 +1321,7 @@ function startDemo() {
     new DemoLight('demo3', 'Hair', 'Neewer', w, { bri: 60, cct: 3200 }),
     new DemoLight('demo4', 'Backdrop', 'ESP32 Hub', w, { mode: 'hsi', bri: 70, hue: 215, sat: 100 }),
     new DemoLight('demo5', 'Practical', 'SmallRig', w, { bri: 30, cct: 2700, on: false }, true),
-  ].forEach((l) => { lights.set(l.id, l); if (l.away) { l.status = 'off'; l.retrying = true; } render(l); });
+  ].forEach((l, i) => { l.model = ['TL97C', 'RC 60C', 'TL21C', 'TL90C', 'TL90C'][i]; lights.set(l.id, l); if (l.away) { l.status = 'off'; l.retrying = true; } render(l); });
   select([...lights.values()][0]);
   notice('Demo mode: these lights are pretend. Add your real ones with +.');
 }
@@ -1118,6 +1391,17 @@ $('#diagCopy').onclick = async () => {
 $('#openDiag').onclick = openDiag;
 
 // ---------- boot ----------
+if (/setup=/.test(location.hash)) {
+  try {
+    const b = JSON.parse(unb64u(/setup=([A-Za-z0-9_-]+)/.exec(location.hash)[1]));
+    setTimeout(() => {
+      const res = importSetup(b);
+      const nl = (b.lights || []).length, ns = (b.scenes || []).length;
+      notice(`Copied from the hub: ${nl} light${nl === 1 ? '' : 's'} and ${ns} scene${ns === 1 ? '' : 's'}.${res.added ? ' Tap each light once to pick it in the Bluetooth list (first time only). Unplug the hub first, or it keeps hold of them.' : ''}`, true);
+    }, 300);
+  } catch (e) { setTimeout(() => notice('That setup link did not work: ' + e.message, true), 0); }
+  history.replaceState(null, '', location.pathname + location.search);
+}
 if (/mesh=/.test(location.hash)) {
   try {
     mesh().importFrom(location.hash);
@@ -1169,7 +1453,8 @@ const servedByHub = location.protocol === 'http:' && !/^(localhost|127\.|\[::1\]
 for (const a of store.get('sl.hubs', [])) addHub(a);
 if (servedByHub) addHub(location.host);
 blog(`start · Bluetooth API ${navigator.bluetooth ? 'yes' : 'NO'} · ${navigator.userAgent.slice(0, 80)}`);
-restoreBle().catch((e) => { console.warn('restore', e); blog('restore failed ' + e.message); });
+restoreBle().catch((e) => { console.warn('restore', e); blog('restore failed ' + e.message); }).finally(() => setTimeout(trySilentSync, 500));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) for (const h of hubs.values()) h.ping(); });
 refreshEmpty();
 // Embedded preview (no Bluetooth, nothing saved): show demo lights so there's something to try.
 if (window.top !== window && !navigator.bluetooth && !lights.size && !hubs.size) startDemo();

@@ -208,6 +208,31 @@ export class MeshNet {
     this.ready = this.derive();
     return true;
   }
+  // Take over the hub's network so this device can run the same SmallRig lights directly.
+  // Nodes this device already matched to a Bluetooth id keep that match; the rest wait under
+  // "hub-<id>" until the light is picked, and claimNode() moves them across.
+  adoptHub(m) {
+    if (!/^[0-9a-f]{32}$/.test(m.netKey || '') || !/^[0-9a-f]{32}$/.test(m.appKey || '')) return false;
+    const same = m.netKey === this.st.netKey;
+    const nodes = {};
+    for (const [id, n] of Object.entries(m.nodes || {})) nodes['hub-' + id] = { addr: n.addr, elems: n.elems || 1, elem: n.elem ?? n.addr, devKey: n.devKey, configured: !!n.configured, prefix: n.prefix ?? null };
+    if (same) for (const [id, n] of Object.entries(this.st.nodes)) {
+      if (id.startsWith('hub-')) continue;
+      const k = Object.keys(nodes).find((x) => nodes[x].addr === n.addr);
+      nodes[id] = k ? { ...nodes[k], prefix: nodes[k].prefix ?? n.prefix } : n;
+      if (k) delete nodes[k];
+    }
+    const changed = !same || JSON.stringify(Object.values(nodes).map((n) => [n.addr, n.devKey]).sort()) !== JSON.stringify(Object.values(this.st.nodes).map((n) => [n.addr, n.devKey]).sort());
+    this.st = {
+      netKey: m.netKey, appKey: m.appKey, iv: m.iv || 0, next: Math.max(m.next || 2, same ? this.st.next : 0), nodes,
+      seq: same ? this.st.seq : 0,
+      // Our own sender address, never the hub's (0x0001): lights ignore a sender whose numbers go backwards.
+      src: same && this.st.src >= 0x7000 ? this.st.src : 0x7000 + (crypto.getRandomValues(new Uint16Array(1))[0] % 0x0f00),
+    };
+    this.save();
+    if (changed || !same) this.ready = this.derive();
+    return changed;
+  }
   async derive() {
     // Work out the keys first and only then swap them in, so an import during startup can't be overwritten.
     const st = this.st, netKey = unhex(st.netKey), appKey = unhex(st.appKey);

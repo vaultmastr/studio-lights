@@ -1,6 +1,6 @@
 // Wi-Fi / hotspot / mDNS / web server shared by the hub and the RC60B node. No internet needed, ever.
 //
-// HUB (alwaysAp = true): always runs its own hotspot "StudioLights" (password "studiolights") and
+// HUB (alwaysAp = true): always runs its own hotspot "StudioLights" (password "abcd1234", changeable) and
 //   serves the app at http://192.168.4.1/ . Every phone on set joins that. If a studio Wi-Fi is
 //   saved in /setup it ALSO joins that, so it's reachable at http://studiolights.local/ there too.
 // RC60B NODE (alwaysAp = false): by default joins the hub's "StudioLights" hotspot and takes a
@@ -26,7 +26,10 @@ inline String hostName;
 inline bool apMode = false;
 inline DNSServer dns;
 static const char *FIELD_SSID = "StudioLights";
-static const char *FIELD_PASS = "studiolights";
+static const char *FIELD_PASS = "abcd1234";  // default hotspot password (WPA2 needs 8+ characters)
+// The hub's hotspot password can be changed in the app; "" means an open network.
+inline String apPass() { return prefs.getString("appass", FIELD_PASS); }
+inline void startAp() { String p = apPass(); WiFi.softAP(FIELD_SSID, p.length() ? p.c_str() : nullptr); }
 
 inline const char SETUP_HTML[] PROGMEM = R"HTML(<!doctype html><html><head><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Setup</title><style>body{font:16px system-ui;background:#111214;color:#eee;max-width:420px;margin:30px auto;padding:0 16px}
@@ -154,9 +157,9 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
   if (alwaysAp) {
     // Hub: hotspot first, studio Wi-Fi as an extra.
     WiFi.mode(WIFI_AP_STA);
-    WiFi.softAP(FIELD_SSID, FIELD_PASS);
+    startAp();
     apMode = true;
-    Serial.printf("Hotspot '%s' (password %s): http://192.168.4.1/\n", FIELD_SSID, FIELD_PASS);
+    Serial.printf("Hotspot '%s' (password %s): http://192.168.4.1/\n", FIELD_SSID, apPass().length() ? apPass().c_str() : "none");
     hubMode = true;
     loadNets();
     if (!nets.empty()) {

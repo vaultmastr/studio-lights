@@ -56,11 +56,14 @@ struct Light {
   String addr;      // "aa:bb:cc:dd:ee:ff" (a SmallRig may move to a new address after pairing)
   uint8_t addrType = BLE_ADDR_PUBLIC;
   String bleName, name;
+  String role, tag;  // shown in the app: role badge ("KEY") and tag colour ("#5B8CFF")
   NeewerCfg cfg;
   LightState st;
   NimBLEClient *client = nullptr;
   NimBLERemoteCharacteristic *ctl = nullptr;  // Neewer control, or SmallRig proxy data-in
   bool dirty = false, powerDirty = true, forgotten = false;
+  volatile bool live = false, writing = false;  // live: ready for the writer task; writing: it is mid-write
+  int8_t rssi = 0;
   uint32_t lastTry = 0, lostAt = 0, tries = 0;
   String err;
   float progress = -1;
@@ -75,6 +78,9 @@ struct Light {
 static std::vector<Light *> lights;
 static SemaphoreHandle_t mtx;
 struct Lock { Lock() { xSemaphoreTake(mtx, portMAX_DELAY); } ~Lock() { xSemaphoreGive(mtx); } };
+// Mesh sequence numbers and proxy PDUs are shared by the writer task and loop(): one at a time.
+static SemaphoreHandle_t meshMtx;
+struct MeshLock { MeshLock() { xSemaphoreTakeRecursive(meshMtx, portMAX_DELAY); } ~MeshLock() { xSemaphoreGiveRecursive(meshMtx); } };
 
 static volatile bool listDirty = true, saveDirty = false, scanning = false, scanRequested = false, updateRequested = false;
 static uint32_t saveAt = 0, lastScan = 0;
@@ -159,6 +165,9 @@ static String lightsJson() {
     bool sr = l->kind == Kind::SmallRig;
     o["id"] = l->id; o["name"] = l->name; o["kind"] = sr ? "smallrig" : "neewer"; o["bleName"] = l->bleName;
     o["mac"] = l->addr; o["connected"] = l->ctl != nullptr;
+    if (l->role.length()) o["role"] = l->role;
+    if (l->tag.length()) o["tag"] = l->tag;
+    if (l->ctl && l->rssi) o["rssi"] = l->rssi;
     if (l->err.length()) o["error"] = l->err;
     if (l->progress >= 0) o["progress"] = l->progress;
     JsonObject caps = o["caps"].to<JsonObject>();
@@ -182,6 +191,8 @@ static void saveLights() {
       if (l->forgotten) continue;
       JsonObject o = arr.add<JsonObject>();
       o["id"] = l->id; o["addr"] = l->addr; o["type"] = l->addrType; o["ble"] = l->bleName; o["name"] = l->name;
+      if (l->role.length()) o["ro"] = l->role;
+      if (l->tag.length()) o["tg"] = l->tag;
       stateToJson(l->st, o["st"].to<JsonObject>());
       if (l->kind == Kind::SmallRig) {
         o["kind"] = "sr"; o["u"] = l->unicast; o["e"] = l->elems; o["el"] = l->elem;
@@ -211,6 +222,7 @@ static void loadLights() {
     Light *l = addLight(sr ? Kind::SmallRig : Kind::Neewer, o["addr"].as<String>(), o["type"] | 0, o["ble"].as<String>());
     if (o["id"].is<const char *>()) l->id = o["id"].as<String>();
     l->name = o["name"] | l->name.c_str();
+    l->role = o["ro"] | ""; l->tag = o["tg"] | "";
     stateFromJson(l->st, o["st"]);
     if (sr) {
       l->unicast = o["u"] | 0; l->elems = o["e"] | 1; l->elem = o["el"] | 0;
@@ -223,11 +235,13 @@ static void markSave() { saveDirty = true; saveAt = millis() + 3000; }
 
 // ---------- WebSocket ----------
 static String joining, joinFailed;
+static uint32_t apRestartAt = 0;
 static uint32_t joinStart = 0;
 static String helloJson() {
   JsonDocument d; d["t"] = "hello"; d["name"] = hostName; d["kind"] = "hub"; d["version"] = FW_VERSION;
   bool on = WiFi.status() == WL_CONNECTED;
   d["online"] = on;
+  d["appass"] = apPass();
   if (on) { d["wifi"] = WiFi.SSID(); d["ip"] = WiFi.localIP().toString(); }
   JsonArray a = d["nets"].to<JsonArray>();
   for (auto &n : nets) a.add(n.ssid);
@@ -245,6 +259,32 @@ static void wsMsg(const char *t, const String &msg, bool done = false) {
   String s; serializeJson(d, s); ws.textAll(s);
 }
 
+// Scenes live in NVS as a blob (strings there stop at 4 KB), so they survive hub updates.
+static String scenesJson() {
+  String body = "[]";
+  size_t n = prefs.getBytesLength("scenes");
+  if (n > 1 && n < 16384) { std::string b(n, '\0'); prefs.getBytes("scenes", &b[0], n); body = b.c_str(); }
+  return "{\"t\":\"scenes\",\"scenes\":" + body + "}";
+}
+// Everything a phone needs to run these lights without the hub: the mesh keys and each SmallRig's
+// pairing. Sent only to the client that asks.
+static String exportJson() {
+  JsonDocument d; d["t"] = "export";
+  JsonObject mo = d["mesh"].to<JsonObject>();
+  {
+    MeshLock ml;
+    mo["netKey"] = S(mesh::hex(net.netKey)); mo["appKey"] = S(mesh::hex(net.appKey)); mo["iv"] = net.iv; mo["next"] = net.next;
+  }
+  JsonObject nodes = mo["nodes"].to<JsonObject>();
+  Lock lk;
+  for (auto *l : lights) {
+    if (l->forgotten || l->kind != Kind::SmallRig || !l->unicast) continue;
+    JsonObject n = nodes[l->id].to<JsonObject>();
+    n["addr"] = l->unicast; n["elems"] = l->elems; n["elem"] = l->elem; n["devKey"] = S(mesh::hex(l->devKey));
+    n["configured"] = l->configured; if (l->prefix >= 0) n["prefix"] = l->prefix;
+  }
+  String s; serializeJson(d, s); return s;
+}
 static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len) {
   JsonDocument m;
   if (deserializeJson(m, data, len)) return;
@@ -252,6 +292,23 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
   if (t == "scan") { scanRequested = true; return; }
   if (t == "update") { updateRequested = true; return; }
   if (t == "wifiscan") { requestScan(); return; }
+  if (t == "ping") { client->text("{\"t\":\"pong\",\"n\":" + String((uint32_t)(m["n"] | 0)) + "}"); return; }
+  if (t == "scenes" && m["scenes"].is<JsonArray>()) {
+    String out; serializeJson(m["scenes"], out);
+    if (out.length() > 12000) { wsMsg("error", "Too many scenes to keep on the hub. Delete a few."); return; }
+    prefs.putBytes("scenes", out.c_str(), out.length());
+    ws.textAll(scenesJson());
+    return;
+  }
+  if (t == "export") { client->text(exportJson()); return; }
+  if (t == "appass") {
+    String p = m["pass"] | "";
+    if (p.length() && (p.length() < 8 || p.length() > 63)) { wsMsg("error", "The hub's Wi-Fi password needs 8 to 63 characters, or none at all."); return; }
+    prefs.putString("appass", p);
+    apRestartAt = millis() + 1500;  // let this reply reach the phone before the hotspot restarts
+    ws.textAll(helloJson());
+    return;
+  }
   if (t == "wifi") {
     String ssid = m["ssid"] | "";
     if (m["remove"] | false) { removeNet(ssid); ws.textAll(helloJson()); return; }
@@ -275,6 +332,9 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
       l->dirty = true;
     } else if (t == "config") {
       if (m["name"].is<const char *>()) l->name = m["name"].as<String>();
+      if (m["role"].is<const char *>()) l->role = m["role"].as<String>().substring(0, 8);
+      if (m["tag"].is<const char *>()) l->tag = m["tag"].as<String>().substring(0, 9);
+      if (!m["cfg"].is<JsonObject>() && !m["name"].is<const char *>()) { listDirty = true; markSave(); return; }  // looks only: no need to re-send to the light
       if (m["cfg"].is<JsonObject>() && l->kind == Kind::Neewer) cfgFromJson(l->cfg, m["cfg"]);
       l->dirty = true; l->powerDirty = true; listDirty = true;
     } else if (t == "forget") {
@@ -287,7 +347,7 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
 }
 
 static void onWsEvent(AsyncWebSocket *, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len) {
-  if (type == WS_EVT_CONNECT) { client->text(helloJson()); client->text(lightsJson()); }
+  if (type == WS_EVT_CONNECT) { client->text(helloJson()); client->text(lightsJson()); client->text(scenesJson()); }
   if (type == WS_EVT_DATA) {
     auto *info = (AwsFrameInfo *)arg;
     if (info->final && info->index == 0 && info->len == len && info->opcode == WS_TEXT) handleMsg(client, (const char *)data, len);
@@ -412,6 +472,7 @@ static std::vector<Inbox> inbox;
 static std::map<uint32_t, std::map<int, Bytes>> segs;
 
 static bool srWrite(Light *l, NimBLERemoteCharacteristic *ch, uint8_t type, const Bytes &pdu) {
+  MeshLock ml;
   for (auto &p : mesh::proxyPdus(type, pdu)) {
     if (!l->client || !l->client->isConnected() || !ch->writeValue(p.data(), p.size(), false)) return false;
     delay(4);
@@ -420,6 +481,7 @@ static bool srWrite(Light *l, NimBLERemoteCharacteristic *ch, uint8_t type, cons
 }
 static bool srSendNet(Light *l, const Bytes &pdu) { persistSeq(); return srWrite(l, l->ctl, 0, pdu); }
 static bool srSendAccess(Light *l, uint16_t dst, const Bytes &access, bool devKey) {
+  MeshLock ml;
   auto pdus = mesh::accessPdus(net, dst, access, devKey ? &l->devKey : nullptr);
   for (auto &p : pdus) if (!srSendNet(l, p)) return false;
   return true;
@@ -437,6 +499,7 @@ static void onNetworkPdu(Light *l, const Bytes &pdu) {
     uint32_t key = (uint32_t)in.src << 16 | seqZero;
     auto &got = segs[key]; got[segO] = mesh::sub(tp, 4);
     uint32_t ack = 0; for (auto &kv : got) ack |= 1u << kv.first;
+    MeshLock ml;
     srSendNet(l, mesh::networkPdu(net, 1, mesh::TTL, in.src, mesh::cat({{0x00, (uint8_t)((seqZero >> 6) & 0x7f), (uint8_t)((seqZero & 0x3f) << 2)}, mesh::be32(ack)}), net.nextSeq()));
     if ((int)got.size() != segN + 1) return;
     for (int i = 0; i <= segN; i++) upper.insert(upper.end(), got[i].begin(), got[i].end());
@@ -552,6 +615,7 @@ static bool openProxy(Light *l) {
   l->reasm = mesh::Reasm();
   if (!out->subscribe(true, [l](NimBLERemoteCharacteristic *, uint8_t *d, size_t n, bool) { onNotify(l, d, n); })) return false;
   // Empty reject list = the proxy forwards everything to us.
+  MeshLock ml;
   Bytes filt = mesh::networkPdu(net, 1, 0, 0x0000, {0x00, 0x01}, net.nextSeq(), true);
   if (!srWrite(l, in, 2, filt)) return false;
   l->ctl = in;
@@ -598,6 +662,7 @@ static bool bleConnect(Light *l) {
     l->client->setConnectTimeout(5);
     l->client->setConnectionParams(12, 24, 0, 300);
   }
+  while (l->writing) delay(2);  // the writer task may still be finishing a write on the old link
   return l->client->connect(NimBLEAddress(std::string(l->addr.c_str()), l->addrType), true);
 }
 
@@ -607,7 +672,7 @@ static void connectNeewer(Light *l) {
   NimBLERemoteCharacteristic *ch = svc ? svc->getCharacteristic(NEEWER_CTL) : nullptr;
   if (!ch) { l->err = "Connected, but it doesn't have the Neewer control service"; l->client->disconnect(); return; }
   Lock lk;
-  l->ctl = ch; l->err = ""; l->dirty = true; l->powerDirty = true;  // push our state on (re)connect
+  l->ctl = ch; l->err = ""; l->dirty = true; l->powerDirty = true; l->live = true;  // push our state on (re)connect
 }
 
 static void connectSmallRig(Light *l) {
@@ -636,12 +701,12 @@ static void connectSmallRig(Light *l) {
   if (!openProxy(l)) { l->client->disconnect(); l->err = "Couldn't open the light"; l->progress = -1; return; }
   if (!l->configured) {
     setStep(l, "Pairing · step 4 of 4", 0.85);
-    if (!configure(l)) { Lock lk; l->ctl = nullptr; l->client->disconnect(); l->progress = -1; markSave(); return; }
+    if (!configure(l)) { Lock lk; l->ctl = nullptr; l->live = false; l->client->disconnect(); l->progress = -1; markSave(); return; }
     markSave();
   }
   if (l->prefix < 0) { probePrefix(l); markSave(); }
   Lock lk;
-  l->err = ""; l->progress = -1; l->dirty = true; l->powerDirty = true;
+  l->err = ""; l->progress = -1; l->dirty = true; l->powerDirty = true; l->live = true;
 }
 
 static void writeState(Light *l) {
@@ -677,12 +742,34 @@ static void writeState(Light *l) {
   }
 }
 
+// Writes run in their own task, so a slow connect or a scan in loop() never holds up a slider.
+static void writerTask(void *) {
+  for (;;) {
+    bool any = false;
+    for (size_t i = 0;; i++) {
+      Light *l;
+      {
+        Lock lk;
+        if (i >= lights.size()) break;
+        l = lights[i];
+        if (l->forgotten || !l->live || !l->ctl || !l->dirty) continue;
+        l->writing = true;
+      }
+      writeState(l);
+      l->writing = false;
+      any = true;
+    }
+    vTaskDelay(pdMS_TO_TICKS(any ? 1 : 4));
+  }
+}
+
 // ---------- over-the-air update from GitHub ----------
 static void runUpdate() {
   if (WiFi.status() != WL_CONNECTED) { wsMsg("update", "The hub isn't on a Wi-Fi with internet. Add your van Wi-Fi first (Hub settings > Van Wi-Fi).", true); return; }
   wsMsg("update", "Updating. Lights pause for about a minute, then come back by themselves.");
   NimBLEDevice::getScan()->stop();
-  for (auto *l : lights) if (l->client && l->client->isConnected()) l->client->disconnect();
+  for (auto *l : lights) l->live = false;
+  for (auto *l : lights) { while (l->writing) delay(2); if (l->client && l->client->isConnected()) l->client->disconnect(); }
   saveLights(); prefs.putUInt("seq", net.seq + 1); waitMs(300);
   WiFiClientSecure client; client.setInsecure(); client.setTimeout(30);
   httpUpdate.rebootOnUpdate(false);
@@ -700,6 +787,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   mtx = xSemaphoreCreateMutex();
+  meshMtx = xSemaphoreCreateRecursiveMutex();
   rxq = xQueueCreate(48, sizeof(Rx));
   studionet::begin("studiolights", true);
   NimBLEDevice::init("StudioLightsHub");
@@ -709,6 +797,7 @@ void setup() {
   ws.onEvent(onWsEvent);
   studionet::start();
   startScan();
+  xTaskCreatePinnedToCore(writerTask, "writer", 6144, nullptr, 2, nullptr, 1);
   Serial.printf("Studio Lights hub %s\n", FW_VERSION);
 }
 
@@ -720,6 +809,7 @@ static void reapForgotten() {
       if (lights[i]->forgotten) { dead = lights[i]; lights.erase(lights.begin() + i); break; }
   }
   if (!dead) return;
+  while (dead->writing) delay(2);
   if (dead->client) { dead->client->disconnect(); NimBLEDevice::deleteClient(dead->client); }
   Serial.printf("Forgot %s\n", dead->name.c_str());
   delete dead;
@@ -742,7 +832,7 @@ void loop() {
     { Lock lk; if (i >= lights.size()) break; l = lights[i]; }
     if (l->forgotten) continue;
     if (l->ctl && l->client && !l->client->isConnected()) {
-      Lock lk; l->ctl = nullptr; l->err = "Reconnecting…"; l->lostAt = millis(); l->tries = 0; listDirty = true;
+      Lock lk; l->ctl = nullptr; l->live = false; l->rssi = 0; l->err = "Reconnecting…"; l->lostAt = millis(); l->tries = 0; listDirty = true;
       Serial.printf("Lost %s\n", l->name.c_str());
     }
     if (!l->ctl) anyLost = true;
@@ -755,13 +845,23 @@ void loop() {
       listDirty = true;
       break;  // one blocking connect per loop pass, keeps the web side responsive
     }
-    writeState(l);
+  }
+  // Signal strength, so a weak link shows in the app before it drops.
+  static uint32_t lastRssi = 0;
+  if (millis() - lastRssi > 3000) {
+    lastRssi = millis();
+    for (auto *l : lights) {
+      if (!l->live || !l->client || !l->client->isConnected()) continue;
+      int r = l->client->getRssi();
+      if (r < 0 && abs(r - l->rssi) >= 4) { l->rssi = (int8_t)r; listDirty = true; }
+    }
   }
   // A light that's been away a while may have come back at a new address: look around now and then.
   if (anyLost && !scanning && millis() - lastScan > 90000) startScan();
 
   if (saveDirty && (int32_t)(millis() - saveAt) > 0) { saveDirty = false; saveLights(); }
   if (scanReady) { scanReady = false; ws.textAll(scanJson); }
+  if (apRestartAt && (int32_t)(millis() - apRestartAt) > 0) { apRestartAt = 0; startAp(); Serial.println("Hotspot restarted with the new password"); }
   if (joining.length()) {
     if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == joining) { joining = ""; ws.textAll(helloJson()); }
     else if (millis() - joinStart > 20000) { joinFailed = joining; joining = ""; ws.textAll(helloJson()); }

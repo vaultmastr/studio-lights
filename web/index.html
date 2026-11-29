@@ -146,6 +146,33 @@ dialog.sheet .lede{margin:4px 0 0;font-size:15px;color:var(--mut)}
 .cpresets button[aria-pressed=true]{border-color:var(--tx)}
 .cpresets i{width:24px;height:24px;flex:none;border-radius:7px}
 .fixD{margin:0}
+/* light identity: tag colour stripe + role badge */
+.light{position:relative;overflow:hidden;padding-left:22px;background:linear-gradient(90deg,color-mix(in srgb,var(--id,#3A3D43) 14%,var(--card)),var(--card) 60%)}
+.light.sel{padding-left:21px}
+.light .tag{position:absolute;left:0;top:0;bottom:0;width:8px;background:var(--id,#3A3D43)}
+.role{display:inline-flex;align-items:center;height:24px;padding:0 8px;border-radius:7px;background:var(--id,#3A3D43);color:#0A0A0B;font:700 12px/1 var(--mono);letter-spacing:.06em;flex:none}
+.role:empty{display:none}
+.nmrow{display:flex;align-items:center;gap:8px;min-width:0}
+.light .nm{font-size:22px}
+.light .who{gap:5px}
+.light .sw{width:20px;height:20px;border-radius:6px;border:2px solid var(--line2)}
+.pctcol{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+#vLight .lhead{border-left:6px solid var(--id,transparent);padding-left:10px;margin-left:-2px}
+/* scenes */
+.secHead{display:flex;justify-content:space-between;align-items:center;margin:0 2px}
+.scenes{display:flex;gap:8px;overflow-x:auto;padding:2px 0 4px;scrollbar-width:none}
+.scenes::-webkit-scrollbar{display:none}
+.scene{flex:none;height:52px;padding:0 16px;border-radius:14px;border:1px solid var(--line2);background:var(--raised);font-weight:700;font-size:16px;display:flex;align-items:center;gap:8px;white-space:nowrap}
+.scene[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#0A0A0B}
+.scene.add{background:transparent;border-style:dashed;color:var(--mut)}
+.scene.del{border-color:var(--bad);color:var(--bad)}
+.scene .dots{display:flex;gap:3px}.scene .dots i{width:8px;height:8px;border-radius:4px}
+.idgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.idgrid button{height:56px;border-radius:14px;border:3px solid transparent;background:var(--c)}
+.idgrid button[aria-pressed=true]{border-color:#F4F3EF;box-shadow:inset 0 0 0 3px #0A0A0B}
+.roles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.roles button{height:52px;border-radius:12px;border:1px solid var(--line);background:var(--raised);font:700 15px var(--mono)}
+.roles button[aria-pressed=true]{background:var(--tx);color:#0A0A0B}
 .bigst{display:flex;align-items:center;gap:8px;font-size:16px;font-weight:700;color:var(--c);white-space:nowrap}
 .bigst .spin{width:18px;height:18px;border-radius:9px}
 #vLight.mode-hsi .m-hsi{display:contents}
@@ -223,7 +250,7 @@ details.adv summary{min-height:44px;display:flex;align-items:center;font-weight:
 <div class="app">
   <header class="top">
     <div class="titles" style="display:flex;flex-direction:column;gap:2px">
-      <h1>Studio Lights <span id="build" style="font-size:11px;font-weight:500;color:var(--mut);letter-spacing:0">29 Nov · 16</span></h1>
+      <h1>Studio Lights <span id="build" style="font-size:11px;font-weight:500;color:var(--mut);letter-spacing:0">29 Nov · 18</span></h1>
       <div class="sub" id="summary"></div>
     </div>
     <button id="openAdd" class="icon" aria-label="Add light"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M11 3v16M3 11h16"/></svg><span class="addTxt">Add light</span></button>
@@ -239,6 +266,16 @@ details.adv summary{min-height:44px;display:flex;align-items:center;font-weight:
         <button id="repickBtn" class="btn acc"></button>
         <div class="d" id="repickFix">To stop this on every reload, open each of these in the address bar, set it to Enabled, then relaunch the browser:<span id="repickFlags"></span></div>
       </div>
+
+      <section id="scenesSec" hidden>
+        <div class="secHead"><h2 class="eyebrow">Scenes</h2><button class="linkish" id="scEdit" style="min-height:44px">Edit</button></div>
+        <div class="scenes" id="scenes"></div>
+        <section class="card" id="scSave" style="padding:14px;flex-direction:column;gap:10px;margin-top:8px;display:flex" hidden>
+          <label class="eyebrow" for="scName">Save what the lights are doing now as</label>
+          <div class="field"><input id="scName" maxlength="24" placeholder="Scene name" autocomplete="off" enterkeyhint="done"></div>
+          <div class="two"><button class="btn" id="scCancel">Cancel</button><button class="btn acc" id="scSaveBtn">Save scene</button></div>
+        </section>
+      </section>
 
       <section class="card master" id="master" hidden>
         <div class="row">
@@ -264,7 +301,7 @@ details.adv summary{min-height:44px;display:flex;align-items:center;font-weight:
       <div id="vLight" class="ctl">
         <div class="lhead">
           <button class="icon back" id="dBack" aria-label="Back to lights"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4l-7 7 7 7"/></svg></button>
-          <div class="who"><h2 id="dName"></h2><div class="meta"><span id="dBrand"></span> ·<span class="stat" id="dStat"><i></i><span></span></span></div></div>
+          <div class="who"><div class="nmrow"><span class="role" id="dRole"></span><h2 id="dName"></h2></div><div class="meta"><span id="dBrand"></span> ·<span class="stat" id="dStat"><i></i><span></span></span></div></div>
           <div class="seg" role="group" aria-label="Mode"><button data-mode="cct">White</button><button data-mode="hsi">Colour</button></div>
           <button class="icon" id="dGear" aria-label="Light settings"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M3 6h9M17 6h2M3 16h2M10 16h9"/><circle cx="14.5" cy="6" r="2.5"/><circle cx="7.5" cy="16" r="2.5"/></svg></button>
           <button class="tog big" id="dPower" aria-pressed="true"><span></span></button>
@@ -331,6 +368,9 @@ details.adv summary{min-height:44px;display:flex;align-items:center;font-weight:
           <div><span>Status</span><span class="stat" id="sStat"><i></i><span></span></span></div>
           <div id="sBtRow"><span>Bluetooth name</span><span id="sBt"></span></div>
         </section>
+        <section class="card"><div class="eyebrow">Role</div><div class="roles" id="sRoles"></div></section>
+        <section class="card"><div class="eyebrow">Tag colour</div><div class="idgrid" id="sTags"></div>
+          <button class="btn" id="sFlash">Flash this light to find it</button></section>
         <section class="card" id="sNeewer">
           <details class="adv">
             <summary>Light not responding right? Model and protocol</summary>
@@ -376,8 +416,9 @@ details.adv summary{min-height:44px;display:flex;align-items:center;font-weight:
 <template id="tplLight">
   <article class="card light">
     <div class="row">
-      <button class="open"><span class="sw"></span><span class="who"><span class="nm"></span><span class="bm"></span><span class="stat"><i></i><span class="st"></span></span></span></button>
-      <div class="mono pct"></div>
+      <span class="tag" aria-hidden="true"></span>
+      <button class="open"><span class="who"><span class="nmrow"><span class="role"></span><span class="nm"></span></span><span class="bm"></span><span class="stat"><i></i><span class="st"></span></span></span></button>
+      <div class="pctcol"><div class="mono pct"></div><span class="sw" role="img"></span></div>
       <div class="bigst" hidden></div>
       <button class="tog"><span></span></button>
     </div>
@@ -402,7 +443,7 @@ details.adv summary{min-height:44px;display:flex;align-items:center;font-weight:
     </div>
   </div>
   <div class="stack" id="addHubStep" hidden>
-    <div><h1>ESP32 Hub</h1><p class="lede">Join the <b>StudioLights</b> Wi-Fi first (password studiolights). The hub is 192.168.4.1. No hub yet? <a href="install.html" style="color:var(--acc)">Install it from your browser</a>.</p></div>
+    <div><h1>ESP32 Hub</h1><p class="lede">Join the <b>StudioLights</b> Wi-Fi first (password abcd1234). The hub is 192.168.4.1. No hub yet? <a href="install.html" style="color:var(--acc)">Install it from your browser</a>.</p></div>
     <div class="field"><label class="eyebrow" for="hubAddr">Hub address</label><input id="hubAddr" class="small" placeholder="192.168.4.1" inputmode="url" autocapitalize="off"></div>
     <button class="btn acc" id="hubGo">Connect</button>
     <button class="btn" id="hubBack" style="background:transparent">Back</button>
