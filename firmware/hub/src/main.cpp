@@ -338,6 +338,20 @@ static Light *proxyOwner(const std::string &sd, bool &ours) {
   return nullptr;
 }
 
+#include <set>
+static std::set<std::string> foreign;  // mesh lights paired to another app, seen this scan
+static bool userScan = false, pairedNew = false;
+// After a scan someone asked for: if all we saw were lights paired elsewhere, say what to do.
+static void scanReport() {
+  static bool was = false;
+  if (was && !scanning && userScan) {
+    userScan = false;
+    if (!foreign.empty() && !pairedNew)
+      wsMsg("error", String("Found ") + foreign.size() + " SmallRig/mesh light" + (foreign.size() > 1 ? "s" : "") +
+            " paired to another app (SmallGoGo, or this app in Bluefy). Delete it there or reset the light, then press Look for lights again. The hub pairs it by itself.");
+  }
+  was = scanning;
+}
 static void absorbFound() {
   bool added = false;
   std::vector<Found> got;
@@ -347,7 +361,7 @@ static void absorbFound() {
     Light *known = findByAddr(addr);
     if (f.srProxy) {
       bool ours; Light *owner = proxyOwner(f.svcData, ours);
-      if (!ours) continue;  // someone else's mesh (SmallGoGo, another app)
+      if (!ours) { foreign.insert(f.addr); continue; }  // someone else's mesh (SmallGoGo, another app)
       if (!owner && !known) {
         // Ours, at an address we don't know: a light of ours that moved after pairing. Give it to the
         // SmallRig light that's been unreachable longest (the only one, in practice).
@@ -366,7 +380,7 @@ static void absorbFound() {
     Lock lk;
     if (f.srNew) {
       Light *l = addLight(Kind::SmallRig, addr, f.type, S(f.name));
-      l->unprovisioned = true;
+      l->unprovisioned = true; pairedNew = true;
       if (!f.name.size() || f.name == "") l->name = "SmallRig";
       Serial.printf("New SmallRig %s (%s)\n", l->name.c_str(), l->addr.c_str());
     } else if (f.neewer) {
@@ -712,7 +726,8 @@ void loop() {
   drainRx(nullptr, nullptr, 0);
   inbox.clear();
   if (updateRequested) { updateRequested = false; runUpdate(); }
-  if (scanRequested) { scanRequested = false; startScan(); }
+  if (scanRequested) { scanRequested = false; if (!scanning) { foreign.clear(); pairedNew = false; userScan = true; } startScan(); }
+  scanReport();
 
   bool anyLost = false;
   for (size_t i = 0; i < lights.size(); i++) {
@@ -720,7 +735,7 @@ void loop() {
     { Lock lk; if (i >= lights.size()) break; l = lights[i]; }
     if (l->forgotten) continue;
     if (l->ctl && l->client && !l->client->isConnected()) {
-      Lock lk; l->ctl = nullptr; l->err = "Signal dropped, reconnecting"; l->lostAt = millis(); l->tries = 0; listDirty = true;
+      Lock lk; l->ctl = nullptr; l->err = "Reconnecting…"; l->lostAt = millis(); l->tries = 0; listDirty = true;
       Serial.printf("Lost %s\n", l->name.c_str());
     }
     if (!l->ctl) anyLost = true;

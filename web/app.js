@@ -464,7 +464,8 @@ class Hub {
   }
   send(obj) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(obj)); }
   onMsg(m) {
-    if (m.t === 'hello') { this.name = m.name || this.addr; renderHubs(); }
+    if (m.t === 'hello') { this.name = m.name || this.addr; this.info = m; renderHubs(); if ($('#dlgHubs').open) openHubs(); }
+    if (m.t === 'update') { this.updating = !m.done; notice(`${this.name}: ${m.msg}`, true); if ($('#dlgHubs').open) openHubs(); }
     if (m.t === 'lights') {
       const seen = new Set();
       for (const r of m.lights) { seen.add(this.upsert(r).id); }
@@ -481,6 +482,7 @@ class Hub {
     l.name = r.name; l.kind = r.kind; l.caps = r.caps; l.cfg = r.cfg || null; l.mac = r.mac || '';
     if (!l.dragging) Object.assign(l.state, r.state || {});
     l.status = r.connected ? 'ok' : 'wait'; l.error = r.connected ? '' : (r.error || 'Hub is connecting…');
+    l.progress = r.progress ?? null; l.retrying = !r.connected && /Not reachable/.test(r.error || '');
     render(l); return l;
   }
   sendSet(remoteId, state) {
@@ -498,6 +500,7 @@ class Hub {
 class HubLight extends Light {
   constructor(id, hub, remoteId) { super(id, remoteId); this.hub = hub; this.remoteId = remoteId; }
   get subtitle() { return `${this.kind === 'rc60b' ? 'RC60B' : (this.cfg?.model || 'Neewer')} · via ${this.hub.name}`; }
+  connect() { this.hub.send({ t: 'scan' }); }
   push() { this.hub.sendSet(this.remoteId, { ...this.state }); }
   forget() { this.hub.send({ t: 'forget', id: this.remoteId }); }
 }
@@ -529,7 +532,7 @@ function brandOf(l) {
   if (l.brand) return l.brand;
   if (l instanceof BleNeewerLight || l.needsPick === 'ble') return 'Neewer';
   if (l instanceof SmallRigLight || l.needsPick === 'sr') return 'SmallRig';
-  if (l instanceof HubLight) return l.kind === 'rc60b' ? 'RC 60B' : 'ESP32 Hub';
+  if (l instanceof HubLight) return l.kind === 'rc60b' ? 'RC 60B' : l.kind === 'smallrig' ? 'SmallRig · hub' : 'Neewer · hub';
   return 'Light';
 }
 const modeOf = (l) => (l.state.mode === 'hsi' && l.caps.rgb ? `Hue ${l.state.hue}°` : clampK(l, l.state.cct) + 'K');
@@ -545,9 +548,9 @@ function stateOf(l) {
   if (l.needsRepick) return { label: 'Almost paired', c: 'conn', text: l.error, act: 'Pick it again', run: () => addBleLight(false, 'smallrig'), acc: true };
   if (l.status === 'ok') return { ok: true, label: 'Connected', c: 'ok', text: l.error || '' };
   if (l.status === 'wait' && /Reconnect/.test(l.error)) return { big: 'recon', label: 'Reconnecting', c: 'recon', text: 'Signal dropped. Trying again automatically.', act: 'Retry now', run: retry, acc: true };
-  if (l.status === 'wait' && l.progress != null) return { big: 'spin', label: 'Pairing', c: 'conn', text: l.error, prog: l.progress, act: 'Cancel', run: () => cancelConnect(l) };
+  if (l.status === 'wait' && l.progress != null) return { big: 'spin', label: 'Pairing', c: 'conn', text: l.error, prog: l.progress, act: isDirect(l) ? 'Cancel' : null, run: () => cancelConnect(l) };
   if (l.retrying) return { label: 'Out of range', c: 'bad', dim: true, text: l.connecting ? `Looking for ${n}…` : `Can't reach ${n}. Move closer, then scan.`, act: 'Scan again', run: retry, acc: true };
-  if (l.status === 'wait') return { big: 'spin', label: 'Connecting', c: 'conn', text: l.error && !/^Connecting/.test(l.error) ? l.error : `Finding ${n}. Keep the phone near the light.`, act: 'Cancel', run: () => cancelConnect(l) };
+  if (l.status === 'wait') return { big: 'spin', label: 'Connecting', c: 'conn', text: l.error && !/^Connecting/.test(l.error) ? l.error : `Finding ${n}. Keep the phone near the light.`, act: isDirect(l) ? 'Cancel' : null, run: () => cancelConnect(l) };
   if (l.cancelled) return { label: 'Not connected', c: 'mut', dim: true, text: '', act: 'Connect', run: retry };
   if (l.fatal && l instanceof SmallRigLight) return { label: 'Not paired', c: 'bad', dim: true, text: l.error, act: 'Pair again', run: retry, acc: true };
   if (l.fatal && l instanceof BleNeewerLight) return { label: 'Not a Neewer', c: 'bad', dim: true, text: l.error, act: 'Open settings', run: () => openLight(l, 'settings') };
@@ -882,19 +885,49 @@ function notice(msg, sticky = false, action = null) {
 function hideNotice() { clearTimeout(noticeTimer); $('#notice').hidden = true; }
 $('#noticeX').onclick = hideNotice;
 
+// Hub settings: where it is, which Wi-Fi it joins (van Wi-Fi, phone hotspot), updates.
 function openHubs() {
   const list = $('#hubList'); list.innerHTML = '';
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   for (const h of hubs.values()) {
-    const row = document.createElement('div'); row.className = 'card';
-    row.style.cssText = 'padding:14px;display:flex;flex-direction:column;gap:10px;margin-bottom:10px';
-    row.innerHTML = `<div style="display:flex;align-items:center;gap:10px"><span class="stat" style="--c:var(--${h.ok ? 'ok' : 'bad'})"><i></i><span>${h.ok ? 'Connected' : 'Offline'}</span></span><b style="flex:1"></b><span class="sub" style="color:var(--mut)"></span></div><div class="two"></div>`;
-    row.querySelector('b').textContent = h.name; row.querySelector('.sub').textContent = h.addr;
-    const open = document.createElement('a'); open.className = 'btn sm'; open.textContent = 'Wi-Fi setup'; open.href = `http://${h.addr}/setup`; open.target = '_blank';
-    const rm = document.createElement('button'); rm.className = 'btn sm danger'; rm.textContent = 'Remove'; rm.onclick = () => { h.close(); openHubs(); };
-    row.lastElementChild.append(open, rm); list.append(row);
+    const i = h.info || {}, card = el('div', 'card');
+    card.style.cssText = 'padding:14px;display:flex;flex-direction:column;gap:12px;margin-bottom:10px';
+    const head = el('div'); head.style.cssText = 'display:flex;align-items:center;gap:10px';
+    head.innerHTML = `<span class="stat" style="--c:var(--${h.ok ? 'ok' : 'bad'})"><i></i><span>${h.ok ? 'Connected' : 'Offline'}</span></span>`;
+    const nm = el('b', null, h.name); nm.style.flex = '1'; head.append(nm, el('span', 'lede', i.version ? 'v ' + i.version : ''));
+    card.append(head);
+    const where = i.online
+      ? `On ${i.wifi} at ${i.ip}${i.ip === '172.20.10.9' ? ' (your phone hotspot)' : ''}. Open http://studiolights.local or http://${i.ip} while on that Wi-Fi.`
+      : 'Not on any Wi-Fi yet. Join the StudioLights network and open http://192.168.4.1.';
+    card.append(el('p', 'lede', where));
+    // saved networks
+    card.append(el('div', 'eyebrow', 'Wi-Fi the hub joins'));
+    for (const n of i.nets || []) {
+      const row = el('div'); row.style.cssText = 'display:flex;align-items:center;gap:10px;min-height:44px';
+      const t = el('span', null, n.ssid + (n.hotspot ? ' · phone hotspot' : '') + (i.online && i.wifi === n.ssid ? ' · joined' : '')); t.style.flex = '1';
+      const rm = el('button', 'linkish', 'Remove'); rm.onclick = () => h.send({ t: 'wifi', ssid: n.ssid, remove: true });
+      row.append(t, rm); card.append(row);
+    }
+    if (!(i.nets || []).length) card.append(el('p', 'lede', 'None yet. Add your van Wi-Fi and your phone’s hotspot below.'));
+    const form = el('div'); form.style.cssText = 'display:flex;flex-direction:column;gap:10px';
+    form.innerHTML = `<div class="field"><label class="eyebrow">Wi-Fi name</label><input class="small" autocapitalize="off" autocomplete="off" placeholder="Van Wi-Fi or your iPhone's name"></div>
+      <div class="field"><label class="eyebrow">Password</label><input class="small" type="password" autocomplete="off"></div>
+      <label class="check"><input type="checkbox"> This is my phone’s Personal Hotspot (hub takes 172.20.10.9)</label>`;
+    const [ss, pw] = form.querySelectorAll('input.small'), hs = form.querySelector('input[type=checkbox]');
+    const add = el('button', 'btn acc', 'Add Wi-Fi'); add.disabled = !h.ok;
+    add.onclick = () => { if (!ss.value.trim()) return ss.focus(); h.send({ t: 'wifi', ssid: ss.value.trim(), pass: pw.value, hotspot: hs.checked }); add.textContent = 'Added. Joining…'; };
+    form.append(add); card.append(form);
+    const two = el('div', 'two');
+    const upd = el('button', 'btn', h.updating ? 'Updating…' : 'Update hub'); upd.disabled = !h.ok || h.updating;
+    upd.onclick = () => { h.updating = true; h.send({ t: 'update' }); upd.textContent = 'Updating…'; upd.disabled = true; };
+    const scan = el('button', 'btn', 'Look for lights'); scan.disabled = !h.ok;
+    scan.onclick = () => { h.send({ t: 'scan' }); $('#dlgHubs').close(); notice('The hub is looking for lights. New ones appear by themselves, SmallRig lights pair by themselves.'); };
+    two.append(upd, scan); card.append(two);
+    if (!servedByHub) { const rm = el('button', 'btn danger', 'Remove hub from this app'); rm.onclick = () => { h.close(); openHubs(); }; card.append(rm); }
+    list.append(card);
   }
-  $('#hubScan').onclick = () => { for (const h of hubs.values()) h.send({ t: 'scan' }); $('#dlgHubs').close(); notice('Hubs are scanning for Bluetooth lights for 8 seconds. New lights appear by themselves.'); };
-  $('#dlgHubs').showModal();
+  if (!hubs.size) list.append(el('p', 'lede', 'No hub added.'));
+  if (!$('#dlgHubs').open) $('#dlgHubs').showModal();
 }
 
 // ---------- raw BLE explorer ----------
@@ -1086,7 +1119,7 @@ $('#addCancel').onclick = () => dlgAdd.close();
 $('#addBle').onclick = () => { dlgAdd.close(); addBleLight(); };
 $('#addBleAll').onclick = () => { dlgAdd.close(); addBleLight(true); };
 $('#addSr').onclick = () => { dlgAdd.close(); addBleLight(false, 'smallrig'); };
-$('#addHub').onclick = () => openHubDialog();
+$('#addHub').onclick = () => (servedByHub || hubs.size ? (dlgAdd.close(), openHubs()) : openHubDialog());
 $('#hubBack').onclick = () => openAdd();
 $('#hubGo').onclick = () => { const a = $('#hubAddr').value || '192.168.4.1'; dlgAdd.close(); addHub(a); };
 $('#hubAddr').onkeydown = (e) => { if (e.key === 'Enter') $('#hubGo').click(); };
