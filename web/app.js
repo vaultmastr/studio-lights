@@ -240,7 +240,7 @@ async function addBleLight(showAll = false, kind = 'neewer') {
     : [{ namePrefix: 'NEEWER' }, { namePrefix: 'NW' }, { namePrefix: 'SL' }, { services: [NEEWER.service] }];
   let device;
   try {
-    device = await navigator.bluetooth.requestDevice(showAll ? { acceptAllDevices: true, optionalServices } : { filters, optionalServices });
+    device = await pickDevice(showAll ? { acceptAllDevices: true, optionalServices } : { filters, optionalServices });
   } catch (e) {
     // Ask after the fact: awaiting before requestDevice can use up the click that Chrome requires.
     let off = false; try { off = navigator.bluetooth.getAvailability && !(await navigator.bluetooth.getAvailability()); } catch {}
@@ -259,6 +259,17 @@ async function addBleLight(showAll = false, kind = 'neewer') {
   } catch (e) { notice('Could not add that light: ' + e.message, true); }
 }
 
+// Some Web Bluetooth browsers (Bluefy on iPhone among them) reject filter shapes Chrome accepts.
+// If the picker refuses our filters, open it with every device instead of failing.
+async function pickDevice(opts) {
+  try { return await navigator.bluetooth.requestDevice(opts); }
+  catch (e) {
+    if (opts.acceptAllDevices || !(e.name === 'TypeError' || /filter|invalid|not supported|unsupported/i.test(e.message || ''))) throw e;
+    console.warn('Picker refused filters, showing all devices', e);
+    return navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: opts.optionalServices });
+  }
+}
+
 const BT_OFF = 'Bluetooth is off or Chrome is not allowed to use it. Turn Bluetooth on, and on a Mac allow Google Chrome in System Settings > Privacy & Security > Bluetooth, then quit and reopen Chrome.';
 function bleErrorText(e) {
   const m = e && e.message || String(e);
@@ -266,7 +277,7 @@ function bleErrorText(e) {
   if (/adapter|not available|unavailable|powered/i.test(m)) return BT_OFF;
   if (/globally disabled|not allowed|permission|denied|blocked/i.test(m) || e.name === 'NotAllowedError' || e.name === 'SecurityError')
     return 'Chrome blocked Bluetooth for this page. Click the icon left of the address bar > Site settings > Bluetooth > Allow, and check chrome://settings/content/bluetoothDevices. On a Mac also allow Chrome in System Settings > Privacy & Security > Bluetooth.';
-  return 'Bluetooth error: ' + m;
+  return `Bluetooth error (${e?.name || 'Error'}): ${m}`;
 }
 
 // Brave and some Chrome builds forget Bluetooth permission when the page reloads unless this flag is on.
@@ -322,7 +333,7 @@ async function repickNext() {
   }
   let device;
   try {
-    device = await navigator.bluetooth.requestDevice({ filters, optionalServices: [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy] });
+    device = await pickDevice({ filters, optionalServices: [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy] });
   } catch (e) { if (!/cancel/i.test(e.message)) notice(bleErrorText(e), true); return; }
   const ph = left.find((l) => l.devId === device.id) || left.find((l) => l.saved.bleName && l.saved.bleName === device.name)
     || left.find((l) => l.needsPick === (/smallrig|^RC[ -]?\d/i.test(device.name || '') ? 'sr' : 'ble')) || left[0];
@@ -698,6 +709,11 @@ function startDemo() {
 }
 
 // ---------- boot ----------
+window.addEventListener('unhandledrejection', (ev) => {
+  const e = ev.reason; console.error(e);
+  notice(`Something went wrong (${e?.name || 'Error'}): ${e?.message || e}. Send Claude a screenshot of this.`, true);
+});
+window.addEventListener('error', (ev) => notice(`Something went wrong: ${ev.message}. Send Claude a screenshot of this.`, true));
 const dlgAdd = $('#dlgAdd');
 function openHubDialog() {
   const dlg = $('#dlgHub');

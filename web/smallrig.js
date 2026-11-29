@@ -36,6 +36,8 @@ const xor = (a, b) => a.map((x, i) => x ^ b[i]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rand = (n) => crypto.getRandomValues(new Uint8Array(n));
 const ZERO16 = new Uint8Array(16);
+// Older or iOS Web Bluetooth browsers may only have writeValue.
+const writeNoResp = (c, v) => (c.writeValueWithoutResponse ? c.writeValueWithoutResponse(v) : c.writeValue(v));
 
 // ---------- AES primitives on WebCrypto ----------
 const keyCache = new Map();
@@ -239,7 +241,7 @@ export class SmallRigLink {
       if (m && m.type === 3) q.push(m.data);
     });
     await outC.startNotifications();
-    const send = async (type, params) => { for (const p of proxyPdus(3, cat([type], params))) await inC.writeValueWithoutResponse(p); };
+    const send = async (type, params) => { for (const p of proxyPdus(3, cat([type], params))) await writeNoResp(inC, p); };
     const recv = async (type) => {
       const d = await q.shift(15000).catch(() => { throw new Error('The light stopped answering while pairing. Move closer and try again.'); });
       if (d[0] === 0x09) throw new Error(`The light refused pairing (error ${d[1]}). Reset it and try again.`);
@@ -294,7 +296,7 @@ export class SmallRigLink {
     await this.sendNet({ ctl: 1, ttl: 0, dst: 0x0000, transport: new Uint8Array([0x00, 0x01]), proxy: true });
   }
 
-  async write(bytes) { for (const p of bytes) await this.inC.writeValueWithoutResponse(p); }
+  async write(bytes) { for (const p of bytes) await writeNoResp(this.inC, p); }
 
   async sendNet({ ctl, ttl, dst, transport, seq = this.net.nextSeq(), proxy = false }) {
     const n = this.net, iv = n.st.iv;
