@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" style="background-color:#07080C">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8,183 +8,54 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Studio Lights">
 <meta name="theme-color" content="#07080C">
-<meta name="build" content="30 Nov · 26">
+<meta name="build" content="30 Nov · 27">
 <title>Studio Lights</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="studio-lights.css">
 <style>
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{height:100%;margin:0}
-body{background:var(--bg);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;color:var(--text);overscroll-behavior:none;-webkit-user-select:none;user-select:none}
-button,input{font:inherit;color:inherit}
-button{cursor:pointer;border:0;background:none;padding:0}
-h1,h2,p{margin:0}
-
-body.t-dark,body.t-black{--glass:rgba(255,255,255,.13);--ctl:rgba(255,255,255,.17);--line:rgba(255,255,255,.32);--text:#F5F5F7;--mute:#C6CAD4;--acc:#FFB224;--onacc:#0A0A0B;--ok:#8FE3AE;--warn:#FFB070;--bad:#FF9D94;--track:rgba(0,0,0,.40);--off:rgba(255,255,255,.24);--sel:#FFFFFF;--onsel:#0A0A0B}
-body.t-dark{--bg:radial-gradient(70% 45% at 10% 0%,rgba(255,150,50,.40),transparent 70%),radial-gradient(60% 40% at 100% 35%,rgba(50,110,255,.36),transparent 70%),radial-gradient(70% 45% at 25% 100%,rgba(190,70,255,.28),transparent 70%),#07080C;--sh:0 10px 30px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.30)}
-body.t-black{--bg:#000;--line:rgba(255,255,255,.38);--sh:inset 0 1px 0 rgba(255,255,255,.24)}
-body.t-light,body.t-day{--text:#0B0C10;--mute:#3A404C;--acc:#FFB224;--onacc:#0A0A0B;--ok:#0A6B33;--warn:#9A4300;--bad:#B3261E;--sel:#0B0C10;--onsel:#FFFFFF}
-body.t-light{--bg:radial-gradient(70% 45% at 10% 0%,rgba(255,170,80,.60),transparent 70%),radial-gradient(60% 40% at 100% 35%,rgba(90,150,255,.55),transparent 70%),radial-gradient(70% 45% at 25% 100%,rgba(200,120,255,.42),transparent 70%),#DDE2EC;--glass:rgba(255,255,255,.62);--ctl:rgba(255,255,255,.80);--line:rgba(255,255,255,.95);--track:rgba(11,12,16,.14);--off:rgba(11,12,16,.24);--sh:0 10px 30px rgba(40,50,80,.24),inset 0 1px 0 #fff}
-body.t-day{--bg:#fff;--glass:#ECEEF3;--ctl:#fff;--line:rgba(11,12,16,.45);--track:rgba(11,12,16,.16);--off:rgba(11,12,16,.32);--sh:0 2px 0 rgba(11,12,16,.14)}
-
-#stage{height:100vh;height:100dvh;display:flex;align-items:center;justify-content:center}
-#app{position:relative;width:100%;height:100%;overflow:hidden;display:flex;flex-direction:column;gap:12px;padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
-
-.glass{background:var(--glass);border:1px solid var(--line);box-shadow:var(--sh);-webkit-backdrop-filter:blur(26px) saturate(170%);backdrop-filter:blur(26px) saturate(170%)}
-.col{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;gap:inherit}
-.scroll{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px;scrollbar-width:none}
-.scroll::-webkit-scrollbar{display:none}
-.scroll.bleed{margin:-10px -16px -30px;padding:10px 16px 30px}
-.hdr{flex:none;display:flex;align-items:center;gap:10px;min-height:48px}
-.hdr .tt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-.hdr h1{font-size:26px;line-height:28px;font-weight:700;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sub{font-size:13px;color:var(--mute)}
-.ib{width:48px;height:48px;flex:none;border-radius:16px;display:flex;align-items:center;justify-content:center}
-.tb{height:48px;padding:0 16px;border-radius:16px;font-size:15px;font-weight:700;flex:none}
-.lbl{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}
-.num{font-variant-numeric:tabular-nums;font-weight:700;letter-spacing:-.02em}
-.panel{border-radius:22px;padding:14px;display:flex;flex-direction:column;gap:10px;min-height:0}
-.ph{flex:none;display:flex;align-items:baseline;justify-content:space-between;gap:10px}
-.ph .num{font-size:30px;line-height:32px}
-.ctl{border-radius:16px;border:1px solid var(--line);background:var(--ctl);font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
-.ctl:active,.pri:active,.tile:active{transform:scale(.98)}
-.ctl.on{background:var(--acc);color:var(--onacc)}
-.pri{border-radius:16px;background:var(--acc);color:var(--onacc);font-size:17px;font-weight:700;min-height:56px;flex:none;display:flex;align-items:center;justify-content:center;gap:10px;padding:0 16px}
-.sec{border-radius:16px;border:1px solid var(--line);background:var(--ctl);font-size:17px;font-weight:700;min-height:56px;flex:none;padding:0 16px}
-.dng{border-radius:16px;border:2px solid var(--bad);color:var(--bad);font-size:17px;font-weight:700;min-height:56px;flex:none}
-.dng.solid{background:var(--bad);color:var(--onsel)}
-.row{display:flex;gap:8px}
-.grid{display:grid;gap:8px}
-
-.tog{position:relative;flex:none;width:64px;height:40px;border-radius:20px;border:1px solid var(--line);background:var(--off);transition:background .15s}
-.tog::after{content:"";position:absolute;top:3px;left:3px;width:32px;height:32px;border-radius:16px;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.45);transition:transform .15s}
-.tog.on{background:var(--acc)}
-.tog.on::after{transform:translateX(24px)}
-.tog.big{width:72px;height:44px;border-radius:22px}
-.tog.big::after{width:36px;height:36px;border-radius:18px}
-.tog.big.on::after{transform:translateX(28px)}
-
-.fader{position:relative;flex:1;min-height:52px;border-radius:16px;border:1px solid var(--line);background:var(--track);touch-action:none;cursor:pointer;outline-offset:3px}
-.fader.fill{overflow:hidden}
-.fader.fill::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--p);background:var(--acc)}
-.fader.grad::after{content:"";position:absolute;top:-3px;bottom:-3px;left:var(--p);width:14px;margin-left:-7px;border-radius:7px;background:#0A0A0B;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.5)}
-.fader.tint::before{content:"";position:absolute;top:8px;bottom:8px;left:50%;width:2px;margin-left:-1px;background:#fff;opacity:.6}
-
-.tile{flex:1 0 auto;max-height:230px;border-radius:22px;padding:12px 14px;display:flex;flex-direction:column;justify-content:center;gap:10px;background:linear-gradient(0deg,var(--tintc,transparent),var(--tintc,transparent)),var(--glass);border-color:var(--tagb,var(--line))}
-.role{flex:none;height:20px;padding:0 7px;border-radius:6px;font-size:11px;font-weight:800;letter-spacing:.06em;color:#0A0A0B;display:inline-flex;align-items:center}
-.chips{flex:none;margin:-10px -16px -30px;padding:10px 16px 30px;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;-webkit-touch-callout:none}
-.chips::-webkit-scrollbar{display:none}
-.chip{flex:none;height:48px;padding:0 16px;border-radius:24px;font-size:15px;font-weight:700;white-space:nowrap;display:flex;align-items:center;gap:8px}
-.chip.live{background:var(--sel);color:var(--onsel)}
-.chip.add{background:var(--acc);color:var(--onacc);border-color:transparent}
-.ban{flex:none;border-radius:18px;padding:12px 12px 12px 14px;display:flex;align-items:center;gap:12px;background:var(--acc);color:var(--onacc);font-size:15px;font-weight:700;line-height:20px}
-.ban p{flex:1}
-.ban button{flex:none;height:44px;padding:0 14px;border-radius:14px;background:#0A0A0B;color:#fff;font-size:15px;font-weight:700}
-.seg.cm{padding:3px;border-radius:14px}
-.seg.cm button{height:36px;border-radius:11px;font-size:13px;padding:0 10px}
-.pick{height:44px;border-radius:12px;border:1px solid var(--line);background:var(--ctl);font-size:12px;font-weight:800;letter-spacing:.04em}
-.pick.on{border:3px solid var(--sel)}
-.upd{position:relative;overflow:hidden;flex:1}
-.upd i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--acc);opacity:.55}
-.upd span{position:relative}
-.tile.sel{border:2px solid var(--sel)}
-.tmain{flex:1;min-width:0;display:flex;align-items:center;gap:12px;text-align:left}
-.tile .tx b{font-size:21px;line-height:24px;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;text-overflow:clip;overflow-wrap:anywhere}
-.tile .sub{font-size:14px}
-.tile .fader{min-height:40px;border-radius:14px}
-.tile .pct{flex:0 0 66px}
-.tile .fix{width:100%}
-.hdr h1.wrap2{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;text-overflow:clip;overflow-wrap:anywhere}
-.fxg{flex:none;grid-template-columns:1fr 1fr;gap:10px}
-.fxc{border-radius:18px;padding:12px 14px;display:flex;flex-direction:column;gap:3px;text-align:left;min-height:76px}
-.fxc b{font-size:17px;display:flex;align-items:center;gap:6px}
-.fxc span{font-size:13px;line-height:17px;color:var(--mute)}
-.fxc.on{border:2px solid var(--sel)}
-.fxl{display:flex;flex-wrap:wrap;gap:8px}
-.fxlc{min-height:44px;padding:6px 12px;border-radius:14px;border:1px solid var(--line);background:var(--ctl);font-size:15px;font-weight:700;display:flex;align-items:center;gap:8px;text-align:left;opacity:.45}
-.fxlc.on{opacity:1;border:2px solid var(--sel)}
-.fxgo{display:flex;align-items:center;gap:6px;background:var(--acc);color:var(--onacc);min-width:112px;justify-content:center;font-size:17px}
-.fxgo.stop{background:var(--bad);color:var(--onsel)}
-.fxgo:disabled{opacity:.4}
-.mchip{width:18px;height:18px;border-radius:6px;border:2px solid rgba(255,255,255,.8);flex:none}
-.orb{width:46px;height:46px;flex:none;border-radius:16px;border:2px solid rgba(255,255,255,.75)}
-.orb.dim{opacity:.35}
-.orb.flash{animation:flash .3s steps(2) 6}
-@keyframes flash{50%{opacity:.1}}
-.tx{min-width:0;display:flex;flex-direction:column;gap:2px}
-.tx b{font-size:21px;line-height:24px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.st{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700;white-space:nowrap}
-.dot{width:8px;height:8px;border-radius:4px;background:currentColor;flex:none}
-.spin{width:14px;height:14px;border-radius:7px;border:3px solid var(--off);border-top-color:currentColor;animation:sp 1s linear infinite;flex:none}
-@keyframes sp{to{transform:rotate(360deg)}}
-.pct{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
-.pct b{font-size:24px;line-height:28px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
-.pct span{font-size:13px;font-weight:600;color:var(--mute);white-space:nowrap}
-.fix{height:48px;padding:0 16px;flex:none;border-radius:16px;font-size:16px;font-weight:700;background:var(--acc);color:var(--onacc)}
-.fix.q{background:var(--ctl);color:var(--text);border:1px solid var(--line)}
-
-.seg{flex:none;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;padding:4px;border-radius:17px}
-.seg button{height:44px;border-radius:13px;font-size:16px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:8px;padding:0 14px}
-.seg button.on{background:var(--sel);color:var(--onsel);font-weight:700}
-.tabs{border-radius:24px;padding:6px;gap:6px}
-.tabs button{height:56px;border-radius:18px;font-size:12px;padding:0 4px;gap:2px;flex-direction:column}
-
-.scene{position:relative;border-radius:22px;padding:12px;display:flex;flex-direction:column;gap:10px;min-height:150px;text-align:left}
-.scene.live{border:2px solid var(--sel)}
-.bars{flex:1;min-height:0;display:flex;align-items:flex-end;gap:6px;padding:8px;border-radius:14px;background:var(--track)}
-.bars i{flex:1;border-radius:6px;min-height:5px}
-.scene .nm{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.scene .nm b{font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.badge{flex:none;height:24px;padding:0 9px;border-radius:12px;background:var(--ctl);font-size:12px;font-weight:700;display:flex;align-items:center}
-.scene.live .badge{background:var(--acc);color:var(--onacc)}
-
-.net{flex:0 0 52px;border-radius:16px;border:1px solid var(--line);padding:0 14px;display:flex;align-items:center;gap:10px;text-align:left;font-size:18px;font-weight:700}
-.net.on{border:2px solid var(--sel);background:var(--ctl)}
-.net span{flex:1}
-.sig{display:flex;align-items:flex-end;gap:3px;height:18px}
-.sig i{width:5px;border-radius:2px;background:currentColor}
-.field{height:56px;flex:none;width:100%;min-width:0;border-radius:16px;border:1px solid var(--line);background:var(--track);font-size:20px;font-weight:700;padding:0 16px;-webkit-user-select:text;user-select:text}
-.field:focus,.fader:focus-visible,button:focus-visible{outline:2px solid var(--acc)}
-.panel.fit{min-height:auto;flex-shrink:0}
-.fr{flex:1;min-height:52px}
-.fr.l{min-height:64px}
-.stepb{height:56px}
-.preb{height:52px;font-size:16px}
-.bign{font-size:48px!important;line-height:48px!important}
-.kv{flex:1 0 44px;display:flex;align-items:center;justify-content:space-between;font-size:16px;border-bottom:1px solid var(--line)}
-.kv:last-child{border:0}
-.kv span{color:var(--mute)}
-
-.mode{flex-shrink:0;border-radius:18px;border:1px solid var(--line);background:var(--ctl);padding:10px;display:flex;flex-direction:column;gap:8px;text-align:left;min-height:130px}
-.mode.on{border:2px solid var(--sel)}
-.mini{flex:1;border-radius:12px;border:1px solid rgba(128,128,128,.6);padding:8px;display:flex;flex-direction:column;gap:5px}
-.mini i{flex:1;border-radius:7px;display:block}
-
-.scrim{position:absolute;inset:0;background:rgba(0,0,0,.35);z-index:4}
-.sheet{position:absolute;left:0;right:0;bottom:0;z-index:5;border-radius:30px 30px 0 0;padding:10px 16px max(24px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:12px;animation:up .22s ease-out}
-@keyframes up{from{transform:translateY(40%);opacity:0}}
-.choice{height:84px;flex:none;border-radius:20px;border:1px solid var(--line);background:var(--ctl);padding:0 16px;display:flex;align-items:center;gap:14px;text-align:left}
-.choice .ic{width:48px;height:48px;flex:none;border-radius:15px;background:var(--acc);color:var(--onacc);display:flex;align-items:center;justify-content:center}
-.choice .tx b{font-size:20px}
-
-body.lap #app{padding:20px 24px 62px;gap:16px}
-.split{flex:1;min-height:0;display:flex;gap:16px}
-.split>.col:first-child{flex:0 0 400px}
-body.lap .sheet{left:50%;right:auto;bottom:50%;transform:translate(-50%,50%);width:440px;border-radius:30px;animation:none}
-body.lap .chips{flex-wrap:wrap}
-body.lap .scroll.bleed{margin:-10px -12px -30px;padding:10px 12px 30px}
-@media (max-height:720px){#app{gap:10px}.panel{padding:12px;gap:8px}.fr{min-height:44px}.fr.l{min-height:48px}.stepb{height:48px}.preb{height:44px}.bign{font-size:40px!important;line-height:40px!important}.ph .num{font-size:26px;line-height:28px}.seg button{height:40px}.tabs button{height:50px}}
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-
+/* The design system (studio-lights.css) is used as it is. Below: only what the app adds, from its tokens. */
+html,body{height:100%}
+html{background-color:var(--bg-base)}
 button:disabled{opacity:.45;cursor:default}
 .ctl:disabled:active,.sec:disabled:active{transform:none}
-.ban button[data-act="noticeX"]{height:44px;width:36px;padding:0;background:none;color:inherit;font-size:18px}
 .ban p{overflow-wrap:anywhere}
-@media (prefers-color-scheme: light){body:not([class]){background:#DDE2EC}}
+.ban button[data-act="noticeX"]{width:var(--size-touch-min);padding:0;background:none;color:inherit;font-size:18px}
+/* A light's name in its header wraps to two lines, never an ellipsis. */
+.hdr h1.wrap2{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;text-overflow:clip;overflow-wrap:anywhere}
+/* A list scrolling above the tab bar stops at the tab bar: its shadow room ends at the gap, so tiles never slide under it. */
+#app>.col:not(:last-child) .scroll.bleed:last-child{margin-bottom:calc(-1*var(--space-12))}
+@media (max-height:720px){#app>.col:not(:last-child) .scroll.bleed:last-child{margin-bottom:calc(-1*var(--space-10))}}
+/* Scene chips get the same shadow room as a list; the room itself lets taps through to what is below. */
+.chips{margin:calc(-1*var(--space-10)) calc(-1*var(--space-16)) calc(-1*var(--space-30));padding:var(--space-10) var(--space-16) var(--space-30);pointer-events:none}
+.chips>*{pointer-events:auto}
+.sl-root.lap .chips{margin:calc(-1*var(--space-10)) calc(-1*var(--space-12)) calc(-1*var(--space-30));padding:var(--space-10) var(--space-12) var(--space-30)}
+/* Names are never cut: a name longer than two lines shows in full. */
+.tile .tx b,.hdr h1.wrap2{-webkit-line-clamp:unset;display:block}
+/* A whole screen that scrolls when it is taller than the phone: its panels keep their content height. */
+.scroll.page{gap:inherit}
+.scroll.page>*{flex-shrink:0!important;min-height:auto!important}
+/* Tab bar with four sections (Lights, FX, Hub, Display): icon over label so each fits at 375px. */
+.tabs.four button{flex-direction:column;gap:var(--space-2);height:var(--size-control-lg);padding:0 var(--space-4);font-size:13px}
+@media (max-height:720px){.tabs.four button{height:var(--size-control)}}
+/* FX: effect cards, light picks and the Start / Stop button. */
+.fxg{flex:none;grid-template-columns:1fr 1fr;gap:var(--space-10)}
+.fxc{border-radius:var(--radius-xl);border:1px solid var(--line);background:var(--control);padding:var(--space-12) var(--space-14);display:flex;flex-direction:column;gap:var(--space-2);text-align:left;min-height:76px}
+.fxc b{font-size:17px;line-height:22px;display:flex;align-items:center;gap:var(--space-6)}
+.fxc span{font-size:13px;line-height:16px;color:var(--text-muted)}
+.fxc.on{border:2px solid var(--selected)}
+.fxl{display:flex;flex-wrap:wrap;gap:var(--space-8)}
+.fxlc{min-height:var(--size-touch-min);padding:var(--space-6) var(--space-12);border-radius:var(--radius-md);border:1px solid var(--line);background:var(--control);font-size:15px;font-weight:700;display:flex;align-items:center;gap:var(--space-8);text-align:left;opacity:.45}
+.fxlc.on{opacity:1;border:2px solid var(--selected)}
+.fxgo{display:flex;align-items:center;justify-content:center;gap:var(--space-6);min-width:112px;background:var(--accent);color:var(--on-accent);font-size:17px}
+.fxgo.stop{background:var(--bad);color:var(--on-bad)}
+.fxgo:disabled{opacity:.4}
+/* A light's live output, small (FX light picks, master chips). */
+.mchip{width:18px;height:18px;border-radius:var(--radius-xs);border:2px solid var(--line-strong);flex:none}
 </style>
 </head>
-<body class="t-dark">
+<body class="sl-root">
 <div id="stage"><div id="app"></div></div>
 <script type="module" src="ui.js"></script>
 </body>

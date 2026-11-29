@@ -877,7 +877,11 @@ function startDemo() {
     new DemoLight('demo-hair', 'Hair', 'TL21C', 'Neewer', { bri: 60, cct: 3200 }, { sig: 1, status: 'wait', error: 'Reconnecting…' }),
     new DemoLight('demo-back', 'Backdrop', 'TL90C', 'Neewer', { mode: 'hsi', bri: 70, hue: 215, sat: 85 }, { sig: 3 }),
     new DemoLight('demo-prac', 'Desk lamp', 'TL90C', 'Neewer', { bri: 30, cct: 2700 }, { sig: 1, status: 'off', retrying: true }),
-  ].forEach((l, i) => { lights.set(l.id, l); metaStore[l.id] = { role: ['KEY', 'FILL', 'HAIR', 'BG', 'PRAC'][i], tag: ['#FFE14D', '#4D9BFF', '#FF7AC6', '#B07CFF', '#3DDC84'][i] }; });
+  ].concat(Array.from({ length: 6 }, (_, k) => new DemoLight(`demo-x${k}`, ['NEEWER-TL97C Left rim light on the long boom arm', 'Smallrig 60C Mesh Device (studio B, back wall)', 'NEEWER-CB60B', 'Smallrig 60C Mesh Device', 'NEEWER-TL21C', 'NEEWER-RGB660 PRO II'][k], ['TL97C', 'RC 60C', 'CB60B', 'RC 60C', 'TL21C', 'RGB660'][k], k % 2 ? 'SmallRig' : 'Neewer', { bri: 20 + k * 12, cct: 3200 + k * 500 }, { sig: 1 + (k % 3) })))
+    // ?demo=N shows N lights (1 to 11), for testing one, two, and more than fit.
+    .slice(0, Math.max(1, Math.min(11, +new URLSearchParams(location.search).get('demo') || 5)))
+    .forEach((l, i) => { lights.set(l.id, l); metaStore[l.id] = { role: ['KEY', 'FILL', 'HAIR', 'BG', 'PRAC', 'KEY', 'FILL', 'BACK', 'HAIR', 'BG', 'PRAC'][i], tag: ['#FFE14D', '#4D9BFF', '#FF7AC6', '#B07CFF', '#3DDC84', '#FF5A5F', '#FF9F1C', '#2EC4B6', '#FFE14D', '#4D9BFF', '#FF7AC6'][i] }; });
+  if (new URLSearchParams(location.search).has('long')) lights.get('demo-key').name = 'NEEWER-RGB660 PRO II STUDIO B';
   if (!scenes.length) {
     const snap = (rows) => Object.fromEntries(rows.map(([id, bri, mode, v, sat]) => [id, { on: bri > 0, bri: bri || 50, mode, cct: mode === 'cct' ? v : 5600, hue: mode === 'hsi' ? v : 35, sat: sat ?? 100, gm: 0 }]));
     scenes = [

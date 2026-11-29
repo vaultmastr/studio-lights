@@ -91,25 +91,25 @@ const fader = (key, cls, label, bg) => `<div class="fader ${cls}" data-f="${key}
 function tile(l, sel) {
   const live = l.st.k === 'ok', on = live && l.on, c = rgbOf(l), k = 'b_' + l.id;
   const sub = l.ext ? `${esc(l.model || l.brand)} · via extender` : l.model ? `${esc(l.model)} · ${esc(l.brand)}` : esc(l.brand);
-  const top = `<div class="row" style="flex:none;align-items:center;gap:10px"><button class="tmain" data-act="open" data-arg="${l.id}" aria-label="Open ${esc(l.name)}"><span class="orb${on ? '' : ' dim'}" style="background:${css(c)}${on ? ';box-shadow:0 0 22px ' + css(c, 0.75) : ''}"></span>`
-    + `<span class="tx"><span class="row" style="align-items:center;gap:7px"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${live ? sigBars(l.sig) : stat(l)}</span><b>${esc(l.name)}</b><span class="sub">${sub}</span></span></button>`
+  const top = `<div class="row" style="flex:none;align-items:center;gap:var(--space-10)"><button class="tmain" data-act="open" data-arg="${l.id}" aria-label="Open ${esc(l.name)}"><span class="orb${on ? '' : ' dim'}" style="background:${css(c)}${on ? ';box-shadow:0 0 22px ' + css(c, 0.75) : ''}"></span>`
+    + `<span class="tx"><span class="row" style="align-items:center;gap:var(--space-6)"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${live ? sigBars(l.sig) : stat(l)}</span><b>${esc(l.name)}</b><span class="sub">${sub}</span></span></button>`
     + (live ? tog('toggle', l.id, on, l.name + ' on or off') : '') + '</div>';
   const bot = live
-    ? `<div class="row" style="flex:1;min-height:40px;max-height:64px;align-items:stretch;gap:10px">${fader(k, 'fill', 'Brightness of ' + esc(l.name))}<div class="pct" style="justify-content:center"><b data-t="${k}"></b><span>${modeText(l)}</span></div></div>`
+    ? `<div class="row" style="flex:1;min-height:var(--size-control-sm);max-height:var(--size-fader-lg);align-items:stretch;gap:var(--space-10)">${fader(k, 'fill', 'Brightness of ' + esc(l.name))}<div class="pct" style="justify-content:center"><b data-t="${k}"></b><span>${modeText(l)}</span></div></div>`
     : l.st.fix ? `<button class="fix${l.st.quiet ? ' q' : ''}" data-act="fix" data-arg="${l.id}">${esc(l.st.fix)}</button>` : '';
   return `<div class="tile glass${sel ? ' sel' : ''}" style="--tintc:${hexA(l.tag, 0.30)};--tagb:${hexA(l.tag, 0.75)}">${top}${bot}</div>`;
 }
 function chips() {
   const sc = svc.scenes();
-  if (S.naming) return '<div class="row" style="flex:none;height:48px"><input class="field" id="sn" maxlength="18" placeholder="Scene name" aria-label="Scene name" enterkeyhint="done" style="flex:1;height:48px;font-size:17px"><button class="pri" style="min-height:48px" data-act="sceneSave">Save</button><button class="sec" style="min-height:48px" data-act="sceneCancel">Cancel</button></div>';
-  if (S.edit != null && sc[S.edit]) return `<section class="panel glass" style="flex:none"><div class="row"><input class="field" id="se" maxlength="18" aria-label="Scene name" value="${esc(sc[S.edit].name)}" style="flex:1;height:48px;font-size:17px"><button class="sec" style="min-height:48px" data-act="sceneDone">Done</button></div>`
-    + '<div class="grid" style="grid-template-columns:repeat(3,1fr)"><button class="sec" style="min-height:48px;font-size:15px;padding:0 6px" data-act="sceneRename">Rename</button><button class="sec" style="min-height:48px;font-size:15px;padding:0 6px" data-act="sceneUpdate">Update</button><button class="dng" style="min-height:48px;font-size:15px" data-act="sceneDelete">Delete</button></div></section>';
+  if (S.naming) return '<div class="row" style="flex:none;height:var(--size-control)"><input class="field" id="sn" maxlength="18" placeholder="Scene name" aria-label="Scene name" enterkeyhint="done" style="flex:1;height:var(--size-control);font-size:17px"><button class="pri" style="min-height:var(--size-control)" data-act="sceneSave">Save</button><button class="sec" style="min-height:var(--size-control)" data-act="sceneCancel">Cancel</button></div>';
+  if (S.edit != null && sc[S.edit]) return `<section class="panel glass" style="flex:none"><div class="row"><input class="field" id="se" maxlength="18" aria-label="Scene name" value="${esc(sc[S.edit].name)}" style="flex:1;height:var(--size-control);font-size:17px"><button class="sec" style="min-height:var(--size-control)" data-act="sceneDone">Done</button></div>`
+    + '<div class="grid" style="grid-template-columns:repeat(3,1fr)"><button class="sec" style="min-height:var(--size-control);font-size:15px;padding:0 var(--space-6)" data-act="sceneRename">Rename</button><button class="sec" style="min-height:var(--size-control);font-size:15px;padding:0 var(--space-6)" data-act="sceneUpdate">Update</button><button class="dng" style="min-height:var(--size-control);font-size:15px" data-act="sceneDelete">Delete</button></div></section>';
   return `<div class="chips" aria-label="Scenes"><button class="chip add" data-act="sceneStart">${I.plus}Save scene</button>${sc.map((s, i) => { const live = s.name === svc.live; return `<button class="chip glass${live ? ' live' : ''}" data-scene="${i}" data-act="sceneGo" data-arg="${i}" aria-pressed="${live}">${live ? '<i class="dot"></i>' : ''}${esc(s.name)}</button>`; }).join('')}</div>`;
 }
 function banners() {
   let h = '';
   const n = svc.notice;
-  if (n) h += `<div class="ban" role="status"><p>${esc(n.msg)}</p>${n.action ? `<button data-act="noticeAct">${esc(n.action.label)}</button>` : ''}<button data-act="noticeX" aria-label="Dismiss" style="background:none;color:inherit;padding:0 6px">✕</button></div>`;
+  if (n) h += `<div class="ban" role="status"><p>${esc(n.msg)}</p>${n.action ? `<button data-act="noticeAct">${esc(n.action.label)}</button>` : ''}<button data-act="noticeX" aria-label="Dismiss" style="background:none;color:inherit;padding:0 var(--space-6)">✕</button></div>`;
   const help = svc.switchHelp;
   if (help) h += ban(esc(help.text), esc(help.btn), 'helpAct');
   svc.banners().forEach((b, i) => { h += ban(esc(b.text), esc(b.btn), 'bannerAct', i); });
@@ -117,16 +117,16 @@ function banners() {
 }
 function empty() {
   const hubMode = svc.ctrl === 'hub';
-  return `<section class="panel glass" style="flex:1;justify-content:center;align-items:center;text-align:center;gap:14px;padding:24px"><div style="font-size:24px;font-weight:700">No lights yet</div>`
-    + `<p style="font-size:16px;line-height:22px;color:var(--mute)">${hubMode ? (svc.hub().present ? 'Switch your lights on, then let the hub look for them.' : 'Join the hub’s StudioLights Wi-Fi (abcd1234), then open 192.168.4.1.') : 'Switch a light on, then add it. Or try every screen with pretend lights.'}</p>`
+  return `<section class="panel glass" style="flex:1;justify-content:center;align-items:center;text-align:center;gap:var(--space-14);padding:var(--space-24)"><div style="font-size:24px;font-weight:700">No lights yet</div>`
+    + `<p style="font-size:16px;line-height:22px;color:var(--text-muted)">${hubMode ? (svc.hub().present ? 'Switch your lights on, then let the hub look for them.' : 'Join the hub’s StudioLights Wi-Fi (abcd1234), then open 192.168.4.1.') : 'Switch a light on, then add it. Or try every screen with pretend lights.'}</p>`
     + `<button class="pri" style="align-self:stretch" data-act="${hubMode && svc.hub().present ? 'look' : 'addOpen'}">${hubMode && svc.hub().present ? 'Look for lights' : 'Add light'}</button><button class="sec" style="align-self:stretch" data-act="demo">Try the demo</button></section>`;
 }
 function vList(selId) {
   if (!LS.length) return banners() + empty();
   return banners() + chips()
-    + `<section class="panel glass" style="flex:none;gap:12px"><div class="row" style="align-items:center;gap:12px"><button class="tx" style="flex:1;text-align:left" data-act="openMaster" aria-label="All lights: colour and white for every light"><span class="lbl">Master</span><b style="display:flex;align-items:center;gap:6px;overflow:visible">All lights<span class="mchip" data-bg="mswatch"></span>${I.chev}</b></button>`
-    + `<span class="num" style="font-size:28px" data-t="master"></span>${tog('toggleAll', '', svc.anyOn(), 'All lights on or off', true)}</div>`
-    + `<div class="row" style="height:44px">${fader('master', 'fill', 'Master brightness')}</div></section>`
+    + `<section class="panel glass" style="flex:none;gap:var(--space-12)"><div class="row" style="align-items:center;gap:var(--space-12)"><button class="tx" style="flex:1;text-align:left" data-act="openMaster" aria-label="All lights: colour and white for every light"><span class="lbl">Master</span><b style="display:flex;align-items:center;gap:var(--space-6);overflow:visible">All lights<span class="mchip" data-bg="mswatch"></span>${I.chev}</b></button>`
+    + `<span class="num" style="font-size:30px" data-t="master"></span>${tog('toggleAll', '', svc.anyOn(), 'All lights on or off', true)}</div>`
+    + `<div class="row" style="height:var(--size-touch-min)">${fader('master', 'fill', 'Master brightness')}</div></section>`
     + `<div class="scroll bleed">${LS.map((l) => tile(l, l.id === selId)).join('')}</div>`;
 }
 const subLine = () => `${okCount()} of ${LS.length} connected${svc.demo ? ' · demo' : ''}`;
@@ -140,18 +140,18 @@ function vLight(withBack) {
   const k = l.st.k, ok = k === 'ok';
   const sub = (l.model ? `${esc(l.model)} · ${esc(l.brand)}` : esc(l.brand)) + (l.ext ? ' · via range extender' : '');
   let h = `<header class="hdr">${withBack ? `<button class="ib glass" data-act="nav" data-arg="lights" aria-label="Back to lights">${I.back}</button>` : ''}`
-    + (withBack ? '' : `<span class="orb" data-bg="swatch" style="width:48px;height:48px;border-radius:16px;border-color:${l.tag};border-width:3px"></span>`)
-    + `<div class="tt"><h1 class="wrap2" style="font-size:24px">${esc(l.name)}</h1><span class="row sub" style="align-items:center;gap:6px;white-space:nowrap"><span class="role" style="background:${l.tag}">${esc(l.role)}</span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis">${sub}</span></span></div>`
+    + (withBack ? '' : `<span class="orb" data-bg="swatch" style="width:var(--size-control);height:var(--size-control);border-radius:var(--radius-lg);border-color:${l.tag};border-width:3px"></span>`)
+    + `<div class="tt"><h1 class="wrap2" style="font-size:24px">${esc(l.name)}</h1><span class="row sub" style="align-items:center;gap:var(--space-6);white-space:nowrap"><span class="role" style="background:${l.tag}">${esc(l.role)}</span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis">${sub}</span></span></div>`
     + `<button class="ib glass" data-act="nav" data-arg="lightset" aria-label="Light settings">${I.gear}</button>`
     + (ok ? tog('toggle', l.id, l.on, l.name + ' on or off', !withBack) : '') + '</header>';
   if (!ok && k !== 'held') {
-    return h + (withBack ? '' : banners()) + `<section class="panel glass" style="flex:1;justify-content:center;align-items:center;text-align:center;gap:16px;padding:24px"><div style="font-size:26px;font-weight:700">${esc(l.st.label)}</div><p style="font-size:17px;line-height:24px;color:var(--mute)">${esc(l.st.why || '')}</p>`
-      + (l.st.progress != null ? `<div style="align-self:stretch;height:8px;border-radius:4px;background:var(--track);overflow:hidden"><i style="display:block;height:100%;width:${Math.round(l.st.progress * 100)}%;background:var(--acc)"></i></div>` : '')
+    return h + (withBack ? '' : banners()) + `<section class="panel glass" style="flex:1;justify-content:center;align-items:center;text-align:center;gap:var(--space-16);padding:var(--space-24)"><div style="font-size:26px;font-weight:700">${esc(l.st.label)}</div><p style="font-size:17px;line-height:24px;color:var(--text-muted)">${esc(l.st.why || '')}</p>`
+      + (l.st.progress != null ? `<div style="align-self:stretch;height:8px;border-radius:var(--radius-pill);background:var(--track);overflow:hidden"><i style="display:block;height:100%;width:${Math.round(l.st.progress * 100)}%;background:var(--accent)"></i></div>` : '')
       + (l.st.fix ? `<button class="pri" style="align-self:stretch" data-act="fix" data-arg="${l.id}">${esc(l.st.fix)}</button>` : '') + '</section>';
   }
   h += '<div class="scroll bleed" style="gap:inherit">';
   if (k === 'held') h += ban('Hub is holding this light – turn the hub off to control it directly', 'Use hub', 'ctrl', 'hub') + '<div class="col" style="flex:1 0 auto;opacity:.35;pointer-events:none" aria-hidden="true">';
-  h += controls(l, `<span class="glass" style="height:54px;padding:0 14px;border-radius:17px;display:flex;flex-direction:column;justify-content:center;gap:1px"><span class="lbl" style="font-size:10px">Control</span><b style="font-size:15px">${l.via === 'hub' ? 'Via hub' : 'Direct'}</b></span>`);
+  h += controls(l, `<span class="glass" style="height:54px;padding:0 var(--space-14);border-radius:var(--radius-xl);display:flex;flex-direction:column;justify-content:center;gap:var(--space-2)"><span class="lbl" style="font-size:11px">Control</span><b style="font-size:15px">${l.via === 'hub' ? 'Via hub' : 'Direct'}</b></span>`);
   return h + (k === 'held' ? '</div>' : '') + '</div>';
 }
 // The White / Colour controls, shared by one light and by All lights.
@@ -164,51 +164,51 @@ function controls(l, extra = '', master = false) {
       + `<div class="grid" style="grid-template-columns:repeat(4,1fr)">${[-10, -1, 1, 10].map((d) => `<button class="ctl stepb" data-act="step" data-arg="${d}">${d > 0 ? '+' : '−'}${Math.abs(d)}</button>`).join('')}</div></section>`
       + '<section class="panel glass fit" style="flex:1.3 0 auto"><div class="ph"><h2 class="lbl">Colour temperature</h2><span class="num" data-t="cct"></span></div>'
       + `<div class="row fr">${fader('cct', 'grad', 'Colour temperature')}</div>`
-      + `<div class="grid" style="grid-template-columns:repeat(5,1fr);gap:6px">${[2700, 3200, 4300, 5600, 6500].map((kv) => { const off = kv < l.cctMin || kv > l.cctMax; return `<button class="ctl preb${l.cct === kv ? ' on' : ''}"${off ? ' style="opacity:.35" disabled' : ''} data-act="preset" data-arg="${kv}">${kv}</button>`; }).join('')}</div></section>`;
+      + `<div class="grid" style="grid-template-columns:repeat(5,1fr);gap:var(--space-6)">${[2700, 3200, 4300, 5600, 6500].map((kv) => { const off = kv < l.cctMin || kv > l.cctMax; return `<button class="ctl preb${l.cct === kv ? ' on' : ''}"${off ? ' style="opacity:.35" disabled' : ''} data-act="preset" data-arg="${kv}">${kv}</button>`; }).join('')}</div></section>`;
     if (l.gm) h += '<section class="panel glass fit" style="flex:.9 0 auto"><div class="ph"><h2 class="lbl">Tint · green / magenta</h2><span class="num" data-t="tint"></span></div>'
       + `<div class="row fr"><button class="ctl" style="width:60px" data-act="tintStep" data-arg="-1" aria-label="More green">G</button>${fader('tint', 'grad tint', 'Green magenta tint')}<button class="ctl" style="width:60px" data-act="tintStep" data-arg="1" aria-label="More magenta">M</button></div></section>`;
   } else {
-    h += '<section class="panel glass fit" style="flex:1.1 0 auto"><div class="ph" style="align-items:center"><h2 class="lbl">Hue</h2><span class="row" style="align-items:center;gap:10px"><span data-bg="swatch" style="width:64px;height:32px;border-radius:10px;border:2px solid rgba(255,255,255,.8)"></span><span class="num" data-t="hue"></span></span></div>'
+    h += '<section class="panel glass fit" style="flex:1.1 0 auto"><div class="ph" style="align-items:center"><h2 class="lbl">Hue</h2><span class="row" style="align-items:center;gap:var(--space-10)"><span data-bg="swatch" style="width:64px;height:32px;border-radius:var(--radius-sm);border:2px solid var(--line-strong)"></span><span class="num" data-t="hue"></span></span></div>'
       + `<div class="row fr l">${fader('hue', 'grad', 'Hue')}</div></section>`
       + `<section class="panel glass fit" style="flex:1.7 0 auto"><div class="ph"><h2 class="lbl">Saturation</h2><span class="num" data-t="sat"></span></div><div class="row fr">${fader('sat', 'grad', 'Saturation', 'satgrad')}</div>`
       + `<div class="ph"><h2 class="lbl">Brightness</h2><span class="num" data-t="${bk}"></span></div><div class="row fr">${fader(bk, 'fill', 'Brightness')}</div></section>`
       + '<section class="panel glass fit" style="flex:1.3 0 auto"><h2 class="lbl">Presets</h2><div class="grid" style="flex:1;grid-template-columns:repeat(3,1fr);grid-auto-rows:1fr">'
-      + [['Red', 0], ['Amber', 35], ['Green', 120], ['Cyan', 180], ['Blue', 215], ['Magenta', 300]].map((p) => { const on = l.hue === p[1] && l.sat === 100; return `<button class="ctl" style="min-height:48px;font-size:14px;display:flex;align-items:center;gap:7px;padding:0 8px${on ? ';border:2px solid var(--sel)' : ''}" data-act="cpreset" data-arg="${p[1]}"><i style="width:26px;height:26px;flex:none;border-radius:9px;border:1px solid rgba(128,128,128,.6);background:hsl(${p[1]},100%,50%)"></i>${p[0]}</button>`; }).join('') + '</div></section>';
+      + [['Red', 0], ['Amber', 35], ['Green', 120], ['Cyan', 180], ['Blue', 215], ['Magenta', 300]].map((p) => { const on = l.hue === p[1] && l.sat === 100; return `<button class="ctl" style="min-height:var(--size-control);font-size:14px;display:flex;align-items:center;gap:var(--space-6);padding:0 8px${on ? ';border:2px solid var(--selected)' : ''}" data-act="cpreset" data-arg="${p[1]}"><i style="width:26px;height:26px;flex:none;border-radius:var(--radius-sm);border:1px solid var(--line-strong);background:hsl(${p[1]},100%,50%)"></i>${p[0]}</button>`; }).join('') + '</div></section>';
   }
   return h;
 }
 // All lights: one White / Colour setting sent to every connected light at once.
 function vMaster(withBack) {
   const m = M();
-  const h = `<header class="hdr">${withBack ? `<button class="ib glass" data-act="nav" data-arg="lights" aria-label="Back to lights">${I.back}</button>` : `<span class="orb" data-bg="swatch" style="width:48px;height:48px;border-radius:16px;border-width:3px"></span>`}`
-    + `<div class="tt"><h1 style="font-size:24px">All lights</h1><span class="sub">${okCount()} connected light${okCount() === 1 ? '' : 's'} follow this</span></div>`
+  const h = `<header class="hdr">${withBack ? `<button class="ib glass" data-act="nav" data-arg="lights" aria-label="Back to lights">${I.back}</button>` : `<span class="orb" data-bg="swatch" style="width:var(--size-control);height:var(--size-control);border-radius:var(--radius-lg);border-width:3px"></span>`}`
+    + `<div class="tt"><h1 style="font-size:24px">All lights</h1><span class="sub">${okCount()} connected light${okCount() === 1 ? ' follows' : 's follow'} this</span></div>`
     + `${tog('toggleAll', '', svc.anyOn(), 'All lights on or off', !withBack)}</header>`;
-  const note = m.mode === 'colour' && !m.rgbAll ? '<p class="sub" style="flex:none;padding:0 4px">White-only lights keep their white setting.</p>' : '';
+  const note = m.mode === 'colour' && !m.rgbAll ? '<p class="sub" style="flex:none;padding:0 var(--space-4)">White-only lights keep their white setting.</p>' : '';
   return h + '<div class="scroll bleed" style="gap:inherit">' + controls(m, '', true) + note + '</div>';
 }
 function vLightSet() {
   const l = cur(); if (!l) return '';
   const k = l.st.k, f = svc.finding;
-  return `<header class="hdr"><button class="ib glass" data-act="nav" data-arg="light" aria-label="Back to light">${I.back}</button><div class="tt"><h1 style="font-size:24px">Light settings</h1><span class="sub">${esc(l.name)}${l.model ? ' · ' + esc(l.model) : ''} · ${esc(l.brand)}</span></div></header><div class="scroll bleed" style="gap:12px">`
+  return `<header class="hdr"><button class="ib glass" data-act="nav" data-arg="light" aria-label="Back to light">${I.back}</button><div class="tt"><h1 style="font-size:24px">Light settings</h1><span class="sub">${esc(l.name)}${l.model ? ' · ' + esc(l.model) : ''} · ${esc(l.brand)}</span></div></header><div class="scroll bleed" style="gap:var(--space-12)">`
     + `<section class="panel glass" style="flex:none"><label class="lbl" for="nm">Name</label><div class="row"><input class="field" id="nm" maxlength="20" value="${esc(l.name)}" enterkeyhint="done" style="flex:1"><button class="pri" data-act="saveName">${S.nameSaved ? 'Saved' : 'Save'}</button></div></section>`
-    + `<section class="panel glass" style="flex:none"><h2 class="lbl">Role</h2><div class="grid" style="grid-template-columns:repeat(6,1fr);gap:6px">${ROLES.map((r) => `<button class="pick${l.role === r ? ' on' : ''}" data-act="role" data-arg="${r}" aria-pressed="${l.role === r}">${r}</button>`).join('')}</div></section>`
-    + `<section class="panel glass" style="flex:none"><h2 class="lbl">Tag colour</h2><div class="grid" style="grid-template-columns:repeat(8,1fr);gap:6px">${TAGS.map((t) => `<button class="pick${l.tag === t[0] ? ' on' : ''}" style="background:${t[0]}" data-act="tag" data-arg="${t[0]}" aria-label="${t[1]}" aria-pressed="${l.tag === t[0]}"></button>`).join('')}</div></section>`
-    + `<button class="sec" style="display:flex;align-items:center;justify-content:center;gap:12px" data-act="identify"${k === 'ok' ? '' : ' disabled'}><span class="orb${S.flash ? ' flash' : ''}" style="width:28px;height:28px;border-radius:10px;background:${css(rgbOf(l))}"></span>${S.flash ? 'Flashing…' : 'Flash this light to find it'}</button>`
-    + `<section class="panel glass" style="flex:1 0 auto;padding:6px 16px;gap:0"><div class="kv"><span>Status</span><b style="color:var(${COLOR[k]})">${esc(l.st.label)}</b></div><div class="kv"><span>Signal</span><b>${l.sig != null ? sigBars(l.sig, 16) : k === 'ok' ? '<span style="font-size:14px;color:var(--mute)">Not reported</span>' : '–'}</b></div><div class="kv"><span>Control</span><b>${l.via === 'hub' ? 'Via hub' : 'Direct'}</b></div><div class="kv"><span>Scenes</span><b>Used in ${l.scenes}</b></div></section>`
-    + (l.neewer ? `<section class="panel glass" style="flex:none;gap:10px">${f ? `<p style="font-size:17px;line-height:22px;font-weight:700">${esc(f.msg)}</p>${f.ask ? '<div class="grid" style="grid-template-columns:1fr 1fr;gap:10px"><button class="sec" data-act="findNo">No</button><button class="pri" data-act="findYes">Yes, it blinked</button></div>' : ''}` : `<button class="sec" data-act="find"${k === 'ok' ? '' : ' disabled'}>Light doesn’t respond? Find its protocol</button>`}</section>` : '')
-    + `<section class="panel glass" style="flex:none;gap:12px">${S.confirm
-      ? `<p style="font-size:17px;line-height:22px;font-weight:700">Forget ${esc(l.name)}? It comes out of every scene.</p><div class="grid" style="grid-template-columns:1fr 1fr;gap:10px"><button class="sec" data-act="keepLight">Keep</button><button class="dng solid" data-act="forget">Forget</button></div>`
+    + `<section class="panel glass" style="flex:none"><h2 class="lbl">Role</h2><div class="grid" style="grid-template-columns:repeat(6,1fr);gap:var(--space-6)">${ROLES.map((r) => `<button class="pick${l.role === r ? ' on' : ''}" data-act="role" data-arg="${r}" aria-pressed="${l.role === r}">${r}</button>`).join('')}</div></section>`
+    + `<section class="panel glass" style="flex:none"><h2 class="lbl">Tag colour</h2><div class="grid" style="grid-template-columns:repeat(8,1fr);gap:var(--space-6)">${TAGS.map((t) => `<button class="pick${l.tag === t[0] ? ' on' : ''}" style="background:${t[0]}" data-act="tag" data-arg="${t[0]}" aria-label="${t[1]}" aria-pressed="${l.tag === t[0]}"></button>`).join('')}</div></section>`
+    + `<button class="sec" style="display:flex;align-items:center;justify-content:center;gap:var(--space-12)" data-act="identify"${k === 'ok' ? '' : ' disabled'}><span class="orb${S.flash ? ' flash' : ''}" style="width:28px;height:28px;border-radius:var(--radius-sm);background:${css(rgbOf(l))}"></span>${S.flash ? 'Flashing…' : 'Flash this light to find it'}</button>`
+    + `<section class="panel glass" style="flex:1 0 auto;padding:var(--space-6) var(--space-16);gap:0"><div class="kv"><span>Status</span><b style="color:var(${COLOR[k]})">${esc(l.st.label)}</b></div><div class="kv"><span>Signal</span><b>${l.sig != null ? sigBars(l.sig, 16) : k === 'ok' ? '<span style="font-size:14px;color:var(--text-muted)">Not reported</span>' : '–'}</b></div><div class="kv"><span>Control</span><b>${l.via === 'hub' ? 'Via hub' : 'Direct'}</b></div><div class="kv"><span>Scenes</span><b>Used in ${l.scenes}</b></div></section>`
+    + (l.neewer ? `<section class="panel glass" style="flex:none;gap:var(--space-10)">${f ? `<p style="font-size:17px;line-height:22px;font-weight:700">${esc(f.msg)}</p>${f.ask ? '<div class="grid" style="grid-template-columns:1fr 1fr;gap:var(--space-10)"><button class="sec" data-act="findNo">No</button><button class="pri" data-act="findYes">Yes, it blinked</button></div>' : ''}` : `<button class="sec" data-act="find"${k === 'ok' ? '' : ' disabled'}>Light doesn’t respond? Find its protocol</button>`}</section>` : '')
+    + `<section class="panel glass" style="flex:none;gap:var(--space-12)">${S.confirm
+      ? `<p style="font-size:17px;line-height:22px;font-weight:700">Forget ${esc(l.name)}? It comes out of every scene.</p><div class="grid" style="grid-template-columns:1fr 1fr;gap:var(--space-10)"><button class="sec" data-act="keepLight">Keep</button><button class="dng solid" data-act="forget">Forget</button></div>`
       : '<button class="dng" data-act="askForget">Forget light</button>'}</section></div>`;
 }
 const MODES = [['dark', 'Dark glass', 'Dim studio'], ['black', 'Black', 'Lowest glow'], ['light', 'Light glass', 'Bright room'], ['day', 'Daylight', 'Outdoors']];
 const MINI = { dark: ['#15131c', 'rgba(255,255,255,.2)'], black: ['#000', 'rgba(255,255,255,.16)'], light: ['#dfe3ee', 'rgba(255,255,255,.85)'], day: ['#fff', '#dfe2e8'] };
 function vDisplay() {
-  return '<header class="hdr"><div class="tt"><h1>Display</h1><span class="sub">Pick a mode for the room you’re in</span></div></header>'
-    + '<section class="panel glass" style="flex:1;gap:12px"><h2 class="lbl">Appearance</h2><div class="grid" style="flex:1;grid-template-columns:1fr 1fr;grid-auto-rows:1fr;gap:10px">'
-    + MODES.map((m) => { const on = S.theme === m[0], k = MINI[m[0]]; return `<button class="mode${on ? ' on' : ''}" data-act="theme" data-arg="${m[0]}" aria-pressed="${on}"><span class="mini" style="background:${k[0]}"><i style="background:${k[1]};border:1px solid rgba(128,128,128,.5)"></i><i style="background:${k[1]};border:1px solid rgba(128,128,128,.5)"></i><i style="background:#FFB224;flex:.5"></i></span>`
-      + `<span class="row" style="align-items:center;justify-content:space-between"><span class="tx"><b style="font-size:16px;line-height:20px">${m[1]}</b><span class="sub">${m[2]}</span></span><i style="width:22px;height:22px;border-radius:11px;border:2px solid ${on ? 'var(--sel)' : 'var(--line)'};background:${on ? 'var(--sel)' : 'none'}"></i></span></button>`; }).join('')
-    + `</div><div class="row" style="flex:none;min-height:52px;align-items:center;justify-content:space-between;gap:12px"><span style="font-size:16px;font-weight:600">Switch with iPhone light / dark</span>${tog('follow', '', S.follow, 'Switch with iPhone light or dark')}</div>`
-    + `<div class="row" style="flex:none;align-items:center;justify-content:space-between;gap:12px"><span class="sub">Build ${esc(BUILD)}</span>${svc.demo ? '<button class="sec" style="min-height:44px;font-size:15px" data-act="demoOff">Leave demo</button>' : '<button class="sec" style="min-height:44px;font-size:15px" data-act="demo">Try the demo</button>'}</div></section>`;
+  return '<header class="hdr"><div class="tt"><h1>Display</h1><span class="sub">Pick a mode for the room you’re in</span></div></header><div class="scroll bleed page">'
+    + '<section class="panel glass" style="flex:1;gap:var(--space-12)"><h2 class="lbl">Appearance</h2><div class="grid" style="flex:1;grid-template-columns:1fr 1fr;grid-auto-rows:1fr;gap:var(--space-10)">'
+    + MODES.map((m) => { const on = S.theme === m[0], k = MINI[m[0]]; return `<button class="mode${on ? ' on' : ''}" data-act="theme" data-arg="${m[0]}" aria-pressed="${on}"><span class="mini" style="background:${k[0]}"><i style="background:${k[1]};border:1px solid var(--line-strong)"></i><i style="background:${k[1]};border:1px solid var(--line-strong)"></i><i style="background:var(--accent);flex:.5"></i></span>`
+      + `<span class="row" style="align-items:center;justify-content:space-between"><span class="tx"><b style="font-size:16px;line-height:20px">${m[1]}</b><span class="sub">${m[2]}</span></span><i style="width:22px;height:22px;border-radius:var(--radius-pill);border:2px solid ${on ? 'var(--selected)' : 'var(--line-strong)'};background:${on ? 'var(--selected)' : 'none'}"></i></span></button>`; }).join('')
+    + `</div><div class="row" style="flex:none;min-height:var(--size-fader);align-items:center;justify-content:space-between;gap:var(--space-12)"><span style="font-size:16px;font-weight:600">Switch with iPhone light / dark</span>${tog('follow', '', S.follow, 'Switch with iPhone light or dark')}</div>`
+    + `<div class="row" style="flex:none;align-items:center;justify-content:space-between;gap:var(--space-12)"><span class="sub">Build ${esc(BUILD)}</span>${svc.demo ? '<button class="sec" style="min-height:var(--size-touch-min);font-size:15px" data-act="demoOff">Leave demo</button>' : '<button class="sec" style="min-height:var(--size-touch-min);font-size:15px" data-act="demo">Try the demo</button>'}</div></section></div>`;
 }
 function netRow(n, saved, hb) {
   const here = n === hb.wifi, info = svc.netInfo(n);
@@ -218,36 +218,36 @@ function vHub(noSeg) {
   const hb = svc.hub();
   let h = `<header class="hdr"><div class="tt"><h1>Hub</h1><span class="sub">ESP32 Hub${hb.version && hb.version !== 'demo' ? ' · ' + esc(hb.version) : ''}</span></div>${noSeg ? '' : ctrlSeg()}</header>`;
   if (!hb.present) {
-    return h + banners() + `<section class="panel glass" style="flex:1;justify-content:center;gap:14px;padding:22px"><div style="font-size:22px;font-weight:700">No hub here</div>`
-      + '<p style="font-size:16px;line-height:23px;color:var(--mute)">The hub runs its own app. On your iPhone, open Settings > Wi-Fi and join <b>StudioLights</b> (password abcd1234), then open <b>192.168.4.1</b> in Safari. Pick your Wi-Fi there and the hub joins it; after that it’s at <b>studiolights.local</b> on that Wi-Fi.</p>'
-      + '<p style="font-size:16px;line-height:23px;color:var(--mute)">Bluefy can’t talk to the hub (iPhone blocks it), so Direct is what runs here.</p></section>';
+    return h + banners() + `<section class="panel glass" style="flex:1;justify-content:center;gap:var(--space-14);padding:var(--space-20)"><div style="font-size:21px;font-weight:700">No hub here</div>`
+      + '<p style="font-size:16px;line-height:23px;color:var(--text-muted)">The hub runs its own app. On your iPhone, open Settings > Wi-Fi and join <b>StudioLights</b> (password abcd1234), then open <b>192.168.4.1</b> in Safari. Pick your Wi-Fi there and the hub joins it; after that it’s at <b>studiolights.local</b> on that Wi-Fi.</p>'
+      + '<p style="font-size:16px;line-height:23px;color:var(--text-muted)">Bluefy can’t talk to the hub (iPhone blocks it), so Direct is what runs here.</p></section>';
   }
   const others = hb.found ? hb.found.filter((n) => !hb.nets.includes(n)) : null;
-  h += banners()
-    + `<section class="panel glass" style="flex:none;padding:6px 16px;gap:0"><div class="kv" style="flex:0 0 46px"><span>Network</span><b style="color:var(${hb.ok ? '--ok' : '--bad'})">${hb.ok ? esc(hb.wifi || 'Only its own StudioLights') : 'Not reachable'}</b></div><div class="kv" style="flex:0 0 46px"><span>Address</span><b class="num">${esc(hb.wifi ? 'studiolights.local · ' + hb.ip : hb.ip || '192.168.4.1')}</b></div><div class="kv" style="flex:0 0 46px"><span>Signal</span><b>${hb.wifi ? sigBars(rssiBars(hb.rssi) || 1, 16) : '–'}</b></div>${(hb.exts || []).map((x, k) => `<div class="kv" style="flex:0 0 46px"><span>Range extender${hb.exts.length > 1 ? ' ' + (k + 1) : ''}</span><b style="color:var(--ok)">Linked · ${x.lights} light${x.lights === 1 ? '' : 's'}</b></div>`).join('')}</section>`
+  h += banners() + '<div class="scroll bleed page">'
+    + `<section class="panel glass" style="flex:none;padding:var(--space-6) var(--space-16);gap:0"><div class="kv" style="flex:0 0 var(--size-swatch)"><span>Network</span><b style="color:var(${hb.ok ? '--ok' : '--bad'})">${hb.ok ? esc(hb.wifi || 'Only its own StudioLights') : 'Not reachable'}</b></div><div class="kv" style="flex:0 0 var(--size-swatch)"><span>Address</span><b class="num">${esc(hb.wifi ? 'studiolights.local · ' + hb.ip : hb.ip || '192.168.4.1')}</b></div><div class="kv" style="flex:0 0 var(--size-swatch)"><span>Signal</span><b>${hb.wifi ? sigBars(rssiBars(hb.rssi) || 1, 16) : '–'}</b></div>${(hb.exts || []).map((x, k) => `<div class="kv" style="flex:0 0 var(--size-swatch)"><span>Range extender${hb.exts.length > 1 ? ' ' + (k + 1) : ''}</span><b style="color:var(--ok)">Linked · ${x.lights} light${x.lights === 1 ? '' : 's'}</b></div>`).join('')}</section>`
     + `<div class="row" style="flex:none"><button class="sec" style="flex:1;font-size:16px" data-act="look"${hb.ok ? '' : ' disabled'}>${hb.look === 'busy' ? 'Looking…' : esc(hb.look || 'Look for lights')}</button>`
     + `<button class="sec upd" style="font-size:16px" data-act="update"${hb.ok || typeof hb.upd === 'number' ? '' : ' disabled'}><i id="updbar" style="width:${typeof hb.upd === 'number' ? hb.upd : 0}%"></i><span id="updtx">${hb.upd === 'done' ? 'Hub is up to date' : hb.upd === 'restarting' ? 'Restarting…' : typeof hb.upd === 'number' ? 'Updating ' + hb.upd + '%' : 'Update hub'}</span></button></div>`
-    + `<section class="panel glass" style="flex:1;gap:8px"><h2 class="lbl">Wi‑Fi networks · saved</h2><div class="scroll" style="gap:8px">${hb.nets.map((n) => netRow(n, true, hb)).join('')}${hb.nets.length ? '' : '<p class="sub">None yet. Find your Wi‑Fi below.</p>'}`;
+    + `<section class="panel glass" style="flex:1;gap:var(--space-8)"><h2 class="lbl">Wi‑Fi networks · saved</h2><div class="col" style="flex:none;gap:var(--space-8)">${hb.nets.map((n) => netRow(n, true, hb)).join('')}${hb.nets.length ? '' : '<p class="sub">None yet. Find your Wi‑Fi below.</p>'}`;
   if (hb.joinFailed) h += `<p style="font-size:15px;font-weight:700;color:var(--bad)">Couldn’t join ${esc(hb.joinFailed)}. Check the password and try again.</p>`;
   if (others) {
-    h += `<h2 class="lbl" style="margin-top:6px">Nearby</h2>${others.length ? '' : '<p class="sub">No other networks found.</p>'}`;
+    h += `<h2 class="lbl" style="margin-top:var(--space-6)">Nearby</h2>${others.length ? '' : '<p class="sub">No other networks found.</p>'}`;
     others.forEach((n) => {
       h += netRow(n, false, hb);
       if (S.pick === n) { const lock = svc.netInfo(n).lock; h += `<div class="row" style="flex:none">${lock ? `<input class="field" id="pw" type="password" autocomplete="off" placeholder="Password" aria-label="Password for ${esc(n)}" enterkeyhint="go" style="flex:1">` : ''}<button class="pri"${lock ? '' : ' style="flex:1"'} data-act="netJoin">${hb.joining === n ? 'Joining…' : 'Join'}</button></div>`; }
     });
   }
-  h += `<h2 class="lbl" style="margin-top:10px">Hub’s own Wi‑Fi</h2>`
+  h += `<h2 class="lbl" style="margin-top:var(--space-10)">Hub’s own Wi‑Fi</h2>`
     + (S.passEdit
       ? `<div class="row" style="flex:none"><input class="field" id="ap" maxlength="63" value="${esc(hb.appass || '')}" placeholder="Blank = no password" autocapitalize="none" autocomplete="off" spellcheck="false" style="flex:1"><button class="pri" data-act="apSave">Save</button></div>`
-      : `<button class="net" data-act="apEdit"><span>StudioLights</span><b style="font-size:15px;color:var(--mute)">${hb.appass === '' ? 'no password' : esc(hb.appass || 'abcd1234')}</b>${I.lock}</button>`)
-    + (svc.ble ? '' : `<button class="net" data-act="copySetup"${hb.canCopy ? '' : ' disabled'}><span>Use in Bluefy</span><b style="font-size:15px;color:var(--mute)">Copy setup</b></button>`);
-  return h + `</div><button class="sec" data-act="findNets"${hb.ok ? '' : ' disabled'}>${hb.scanning ? 'Scanning…' : 'Find Wi‑Fi networks'}</button></section>`;
+      : `<button class="net" data-act="apEdit"><span>StudioLights</span><b style="font-size:15px;color:var(--text-muted)">${hb.appass === '' ? 'no password' : esc(hb.appass || 'abcd1234')}</b>${I.lock}</button>`)
+    + (svc.ble ? '' : `<button class="net" data-act="copySetup"${hb.canCopy ? '' : ' disabled'}><span>Use in Bluefy</span><b style="font-size:15px;color:var(--text-muted)">Copy setup</b></button>`);
+  return h + `</div><button class="sec" data-act="findNets"${hb.ok ? '' : ' disabled'}>${hb.scanning ? 'Scanning…' : 'Find Wi‑Fi networks'}</button></section></div>`;
 }
 function sheet() {
   const ch = (b, sub, ic, arg) => `<button class="choice" data-act="addPick" data-arg="${arg}"><span class="ic">${ic}</span><span class="tx" style="flex:1"><b>${b}</b><span class="sub" style="font-size:14px">${sub}</span></span>${I.chev}</button>`;
   const viaHub = svc.ctrl === 'hub' && !svc.demo;
-  return '<div class="scrim" data-act="addClose"></div><section class="sheet glass" aria-label="Add light"><div style="align-self:center;width:44px;height:5px;border-radius:3px;background:var(--mute);opacity:.6"></div>'
-    + '<div class="tx" style="gap:4px;padding:6px 2px 2px"><h1 style="font-size:26px;letter-spacing:-.02em">Add light</h1><p style="font-size:15px;color:var(--mute)">Power the light on, then pick its type.</p></div>'
+  return '<div class="scrim" data-act="addClose"></div><section class="sheet glass" aria-label="Add light"><div style="align-self:center;width:var(--size-touch-min);height:5px;border-radius:var(--radius-pill);background:var(--text-muted);opacity:.6"></div>'
+    + '<div class="tx" style="gap:var(--space-4);padding:var(--space-6) var(--space-2) var(--space-2)"><h1 style="font-size:26px;letter-spacing:-.02em">Add light</h1><p style="font-size:15px;color:var(--text-muted)">Power the light on, then pick its type.</p></div>'
     + ch('Neewer', viaHub ? 'The hub looks for Neewer lights nearby' : 'Scan for Neewer lights nearby', I.panel, 'neewer')
     + ch('SmallRig', viaHub ? 'The hub finds and pairs it' : 'Scan for SmallRig lights nearby', I.cube, 'smallrig')
     + ch('ESP32 Hub', 'Open the hub and look for its lights', I.chip, 'hub')
@@ -272,7 +272,7 @@ function vFx() {
       + (c ? `<div class="ph"><h2 class="lbl">Hue</h2><span class="num" data-t="fxh"></span></div><div class="row fr">${fader('fxh', 'grad', 'Effect hue')}</div>`
            : `<div class="ph"><h2 class="lbl">Colour temperature</h2><span class="num" data-t="fxk"></span></div><div class="row fr">${fader('fxk', 'grad', 'Effect colour temperature')}</div>`);
   }
-  h += '</section><p class="sub" style="flex:none;padding:0 4px">Keep this screen on while an effect runs. Stop puts every light back how it was.</p></div>';
+  h += '</section><p class="sub" style="flex:none;padding:0 var(--space-4)">Keep this screen on while an effect runs. Stop puts every light back how it was.</p></div>';
   return h;
 }
 function tabs(cls) {
@@ -311,7 +311,7 @@ function bind() {
   F.fxk = { min: 2700, max: 6500, step: 100, get: () => fo.cct, set: fset('cct') };
   B.fxs = () => fo.speed + '%'; B.fxb = () => fo.bri + '%'; B.fxh = () => fo.hue + '°'; B.fxk = () => fo.cct + 'K';
 }
-const GRAD = { fxh: 'linear-gradient(90deg,#f00,#ff0 17%,#0f0 33%,#0ff 50%,#00f 67%,#f0f 83%,#f00)', fxk: 'linear-gradient(90deg,#FFA94D,#FFC078 13%,#FFDDB8 42%,#FFF4E8 76%,#E4EDFF)', cct: 'linear-gradient(90deg,#FFA94D,#FFC078 13%,#FFDDB8 42%,#FFF4E8 76%,#E4EDFF)', tint: 'linear-gradient(90deg,#35C977,#3A3D43 50%,#E060C4)', hue: 'linear-gradient(90deg,#f00,#ff0 17%,#0f0 33%,#0ff 50%,#00f 67%,#f0f 83%,#f00)' };
+const GRAD = { fxh: 'linear-gradient(90deg,#f00,#ff0 17%,#0f0 33%,#0ff 50%,#00f 67%,#f0f 83%,#f00)', fxk: 'linear-gradient(90deg,var(--cct-2700),var(--cct-3200) 13%,var(--cct-4300) 42%,var(--cct-5600) 76%,var(--cct-6500))', cct: 'linear-gradient(90deg,var(--cct-2700),var(--cct-3200) 13%,var(--cct-4300) 42%,var(--cct-5600) 76%,var(--cct-6500))', tint: 'linear-gradient(90deg,var(--tint-green),var(--tint-neutral) 50%,var(--tint-magenta))', hue: 'linear-gradient(90deg,#f00,#ff0 17%,#0f0 33%,#0ff 50%,#00f 67%,#f0f 83%,#f00)' };
 function sync() {
   app.querySelectorAll('[data-t]').forEach((e) => (e.textContent = B[e.dataset.t]()));
   app.querySelectorAll('[data-p]').forEach((e) => {
@@ -342,9 +342,10 @@ function render() {
   pending = false;
   LS = svc.lights();
   const isLap = lap();
-  document.body.className = 't-' + S.theme + (isLap ? ' lap' : '');
-  // Safari paints its bars from html's colour and theme-color: keep both on the mode's base colour.
-  const base = { dark: '#07080C', black: '#000000', light: '#DDE2EC', day: '#FFFFFF' }[S.theme] || '#07080C';
+  document.documentElement.setAttribute('data-theme', S.theme);
+  document.body.className = 'sl-root' + (isLap ? ' lap' : '');
+  // Safari paints its bars from html's colour and theme-color: keep both on the mode's bg-base.
+  const base = getComputedStyle(document.documentElement).getPropertyValue('--bg-base').trim();
   document.documentElement.style.backgroundColor = base;
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', base);
   if (!get(S.sel)) S.sel = LS[0] ? LS[0].id : null;
@@ -354,14 +355,14 @@ function render() {
   ['nm', 'sn', 'se', 'pw', 'ap'].forEach((id) => { const el = document.getElementById(id); if (el) keep[id] = [el.value, document.activeElement === el]; });
   let h;
   if (isLap) {
-    h = `<header class="hdr"><div class="tt"><h1>Studio Lights</h1><span class="sub">${subLine()}${svc.live ? ' · ' + esc(svc.live) + ' is live' : ''}</span></div>${ctrlSeg()}${tabs('')}<button class="tb glass" data-act="addOpen" style="display:flex;align-items:center;gap:8px">${I.plus}Add light</button></header><div class="split">`;
+    h = `<header class="hdr"><div class="tt"><h1>Studio Lights</h1><span class="sub">${subLine()}${svc.live ? ' · ' + esc(svc.live) + ' is live' : ''}</span></div>${ctrlSeg()}${tabs('')}<button class="tb glass" data-act="addOpen" style="display:flex;align-items:center;gap:var(--space-8)">${I.plus}Add light</button></header><div class="split">`;
     if (S.page === 'fx') h += `<div class="col">${vFx()}</div><div class="col">${vList(null)}</div>`;
     else if (S.page === 'hub' || S.page === 'display') h += `<div class="col">${vHub(true)}</div><div class="col">${vDisplay()}</div>`;
     else h += `<div class="col">${vList(inMaster() ? null : S.sel)}</div><div class="col">${LS.length ? (inMaster() ? vMaster(false) : S.page === 'lightset' ? vLightSet() : vLight(false)) : ''}</div>`;
     h += '</div>';
   } else {
     const v = S.page === 'master' ? vMaster(true) : S.page === 'light' ? vLight(true) : S.page === 'lightset' ? vLightSet() : S.page === 'hub' ? vHub() : S.page === 'display' ? vDisplay() : S.page === 'fx' ? vFx() : vLights();
-    h = `<div class="col">${v}</div>${S.page === 'lights' || S.page === 'hub' || S.page === 'display' || S.page === 'fx' ? tabs('tabs') : ''}`;
+    h = `<div class="col">${v}</div>${S.page === 'lights' || S.page === 'hub' || S.page === 'display' || S.page === 'fx' ? tabs('tabs four') : ''}`;
   }
   // Update the screen in place: only the bits that changed are touched, so scrolling, focus and the
   // keyboard stay exactly where they are. A new page starts fresh (and at the top).
