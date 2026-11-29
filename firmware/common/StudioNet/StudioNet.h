@@ -203,7 +203,11 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
   DefaultHeaders::Instance().addHeader("Access-Control-Allow-Origin", "*");
   DefaultHeaders::Instance().addHeader("Access-Control-Allow-Private-Network", "true");
 
-  server.on("/setup", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/html", setupPage()); });
+  // On the hub, Wi-Fi is set up in the app (Hub > Find Wi-Fi networks); old links land there.
+  server.on("/setup", HTTP_GET, [](AsyncWebServerRequest *r) {
+    if (hubMode) return r->redirect("/#hub");
+    r->send(200, "text/html", setupPage());
+  });
   server.on("/setup", HTTP_POST, [](AsyncWebServerRequest *r) {
     if (hubMode) {
       String ss = r->hasParam("ssid", true) ? r->getParam("ssid", true)->value() : "";
@@ -231,7 +235,8 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
     server.on("/ncsi.txt", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", "Microsoft NCSI"); });
   }
   server.addHandler(&ws);
-  server.serveStatic("/", LittleFS, "/").setDefaultFile("index.html");
+  // no-cache: the phone checks for a newer app every time instead of showing an old copy after an update.
+  server.serveStatic("/", LittleFS, "/").setDefaultFile("index.html").setCacheControl("no-cache");
   server.onNotFound([](AsyncWebServerRequest *r) {
     if (r->method() == HTTP_OPTIONS) return r->send(204);
     if (hubMode) return r->send(200, "text/html", "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>");
