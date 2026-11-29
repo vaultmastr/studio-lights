@@ -34,6 +34,23 @@ const hexA = (h, a) => `rgba(${parseInt(h.slice(1, 3), 16)},${parseInt(h.slice(3
 const rssiBars = (r) => (!r ? 0 : r > -60 ? 3 : r > -72 ? 2 : 1);
 
 let LS = [];
+// All lights' shared colour setting (brightness stays the proportional master).
+const MS = store.get('sl.mastercol', null) || { mode: 'white', cct: 5600, tint: 0, hue: 35, sat: 100 };
+function M() {
+  const live = LS.filter((l) => l.st.k === 'ok'), rgb = live.filter((l) => l.rgb);
+  return { ...MS, rgb: rgb.length > 0, rgbAll: rgb.length === live.length, gm: live.some((l) => l.gm), cctMin: 2700, cctMax: 6500 };
+}
+function setAll(patch) {
+  Object.assign(MS, patch); store.set('sl.mastercol', MS);
+  for (const l of LS) {
+    if (l.st.k !== 'ok') continue;
+    if (MS.mode === 'colour') { if (l.rgb) svc.set(l.id, { mode: 'colour', hue: MS.hue, sat: MS.sat }); continue; }
+    const p = { mode: 'white', cct: Math.max(l.cctMin || 2700, Math.min(l.cctMax || 6500, MS.cct)) };
+    if (l.gm) p.tint = MS.tint;
+    svc.set(l.id, p);
+  }
+}
+const inMaster = () => S.page === 'master';
 const get = (id) => LS.find((l) => l.id === id) || null;
 const cur = () => get(S.sel) || LS[0] || null;
 const okCount = () => LS.filter((l) => l.st.k === 'ok').length;
@@ -71,14 +88,15 @@ function stat(l) {
 }
 const fader = (key, cls, label, bg) => `<div class="fader ${cls}" data-f="${key}" data-p="${key}" tabindex="0" role="slider" aria-label="${label}"${bg ? ` data-bg="${bg}"` : ''}></div>`;
 function tile(l, sel) {
-  const live = l.st.k === 'ok', on = live && l.on, c = rgbOf(l);
-  const right = live
-    ? `<div class="pct"><b>${on ? l.bri + '%' : 'OFF'}</b><span>${modeText(l)}</span></div>${tog('toggle', l.id, on, l.name + ' on or off')}`
-    : l.st.fix ? `<button class="fix${l.st.quiet ? ' q' : ''}" data-act="fix" data-arg="${l.id}">${esc(l.st.fix)}</button>` : '';
+  const live = l.st.k === 'ok', on = live && l.on, c = rgbOf(l), k = 'b_' + l.id;
   const sub = l.model ? `${esc(l.model)} · ${esc(l.brand)}` : esc(l.brand);
-  return `<div class="tile glass${sel ? ' sel' : ''}" style="--tintc:${hexA(l.tag, 0.30)};--tagb:${hexA(l.tag, 0.75)}">`
-    + `<button class="tmain" data-act="open" data-arg="${l.id}" aria-label="Open ${esc(l.name)}"><span class="orb${on ? '' : ' dim'}" style="background:${css(c)}${on ? ';box-shadow:0 0 22px ' + css(c, 0.75) : ''}"></span>`
-    + `<span class="tx"><span class="row" style="align-items:center;gap:7px"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${live ? sigBars(l.sig) : ''}</span><b>${esc(l.name)}</b>${live ? `<span class="sub" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${sub}</span>` : stat(l)}</span></button>${right}</div>`;
+  const top = `<div class="row" style="flex:none;align-items:center;gap:10px"><button class="tmain" data-act="open" data-arg="${l.id}" aria-label="Open ${esc(l.name)}"><span class="orb${on ? '' : ' dim'}" style="background:${css(c)}${on ? ';box-shadow:0 0 22px ' + css(c, 0.75) : ''}"></span>`
+    + `<span class="tx"><span class="row" style="align-items:center;gap:7px"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${live ? sigBars(l.sig) : stat(l)}</span><b>${esc(l.name)}</b><span class="sub">${sub}</span></span></button>`
+    + (live ? tog('toggle', l.id, on, l.name + ' on or off') : '') + '</div>';
+  const bot = live
+    ? `<div class="row" style="flex:1;min-height:40px;max-height:64px;align-items:stretch;gap:10px">${fader(k, 'fill', 'Brightness of ' + esc(l.name))}<div class="pct" style="justify-content:center"><b data-t="${k}"></b><span>${modeText(l)}</span></div></div>`
+    : l.st.fix ? `<button class="fix${l.st.quiet ? ' q' : ''}" data-act="fix" data-arg="${l.id}">${esc(l.st.fix)}</button>` : '';
+  return `<div class="tile glass${sel ? ' sel' : ''}" style="--tintc:${hexA(l.tag, 0.30)};--tagb:${hexA(l.tag, 0.75)}">${top}${bot}</div>`;
 }
 function chips() {
   const sc = svc.scenes();
@@ -105,7 +123,7 @@ function empty() {
 function vList(selId) {
   if (!LS.length) return banners() + empty();
   return banners() + chips()
-    + '<section class="panel glass" style="flex:none;gap:12px"><div class="row" style="align-items:center;gap:12px"><div class="tx" style="flex:1"><span class="lbl">Master</span><b>All lights</b></div>'
+    + `<section class="panel glass" style="flex:none;gap:12px"><div class="row" style="align-items:center;gap:12px"><button class="tx" style="flex:1;text-align:left" data-act="openMaster" aria-label="All lights: colour and white for every light"><span class="lbl">Master</span><b style="display:flex;align-items:center;gap:6px;overflow:visible">All lights<span class="mchip" data-bg="mswatch"></span>${I.chev}</b></button>`
     + `<span class="num" style="font-size:28px" data-t="master"></span>${tog('toggleAll', '', svc.anyOn(), 'All lights on or off', true)}</div>`
     + `<div class="row" style="height:44px">${fader('master', 'fill', 'Master brightness')}</div></section>`
     + `<div class="scroll bleed">${LS.map((l) => tile(l, l.id === selId)).join('')}</div>`;
@@ -122,7 +140,7 @@ function vLight(withBack) {
   const sub = l.model ? `${esc(l.model)} · ${esc(l.brand)}` : esc(l.brand);
   let h = `<header class="hdr">${withBack ? `<button class="ib glass" data-act="nav" data-arg="lights" aria-label="Back to lights">${I.back}</button>` : ''}`
     + (withBack ? '' : `<span class="orb" data-bg="swatch" style="width:48px;height:48px;border-radius:16px;border-color:${l.tag};border-width:3px"></span>`)
-    + `<div class="tt"><h1 style="font-size:24px">${esc(l.name)}</h1><span class="row sub" style="align-items:center;gap:6px;white-space:nowrap"><span class="role" style="background:${l.tag}">${esc(l.role)}</span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis">${sub}</span></span></div>`
+    + `<div class="tt"><h1 class="wrap2" style="font-size:24px">${esc(l.name)}</h1><span class="row sub" style="align-items:center;gap:6px;white-space:nowrap"><span class="role" style="background:${l.tag}">${esc(l.role)}</span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis">${sub}</span></span></div>`
     + `<button class="ib glass" data-act="nav" data-arg="lightset" aria-label="Light settings">${I.gear}</button>`
     + (ok ? tog('toggle', l.id, l.on, l.name + ' on or off', !withBack) : '') + '</header>';
   if (!ok && k !== 'held') {
@@ -130,27 +148,42 @@ function vLight(withBack) {
       + (l.st.progress != null ? `<div style="align-self:stretch;height:8px;border-radius:4px;background:var(--track);overflow:hidden"><i style="display:block;height:100%;width:${Math.round(l.st.progress * 100)}%;background:var(--acc)"></i></div>` : '')
       + (l.st.fix ? `<button class="pri" style="align-self:stretch" data-act="fix" data-arg="${l.id}">${esc(l.st.fix)}</button>` : '') + '</section>';
   }
-  if (k === 'held') h += ban('Hub is holding this light – turn the hub off to control it directly', 'Use hub', 'ctrl', 'hub') + '<div class="col" style="opacity:.35;pointer-events:none" aria-hidden="true">';
-  h += `<div class="row" style="flex:none;align-items:center"><nav class="seg glass" style="flex:1" aria-label="Mode"><button class="${l.mode === 'white' ? 'on' : ''}" data-act="mode" data-arg="white">White</button><button class="${l.mode === 'colour' ? 'on' : ''}" data-act="mode" data-arg="colour"${l.rgb ? '' : ' disabled style="opacity:.4" aria-label="Colour (this light is white only)"'}>Colour</button></nav>`
-    + `<span class="glass" style="height:54px;padding:0 14px;border-radius:17px;display:flex;flex-direction:column;justify-content:center;gap:1px"><span class="lbl" style="font-size:10px">Control</span><b style="font-size:15px">${l.via === 'hub' ? 'Via hub' : 'Direct'}</b></span></div>`;
+  h += '<div class="scroll bleed" style="gap:inherit">';
+  if (k === 'held') h += ban('Hub is holding this light – turn the hub off to control it directly', 'Use hub', 'ctrl', 'hub') + '<div class="col" style="flex:1 0 auto;opacity:.35;pointer-events:none" aria-hidden="true">';
+  h += controls(l, `<span class="glass" style="height:54px;padding:0 14px;border-radius:17px;display:flex;flex-direction:column;justify-content:center;gap:1px"><span class="lbl" style="font-size:10px">Control</span><b style="font-size:15px">${l.via === 'hub' ? 'Via hub' : 'Direct'}</b></span>`);
+  return h + (k === 'held' ? '</div>' : '') + '</div>';
+}
+// The White / Colour controls, shared by one light and by All lights.
+function controls(l, extra = '', master = false) {
+  let h = `<div class="row" style="flex:none;align-items:center"><nav class="seg glass" style="flex:1" aria-label="Mode"><button class="${l.mode === 'white' ? 'on' : ''}" data-act="mode" data-arg="white">White</button><button class="${l.mode === 'colour' ? 'on' : ''}" data-act="mode" data-arg="colour"${l.rgb ? '' : ' disabled style="opacity:.4" aria-label="Colour (this light is white only)"'}>Colour</button></nav>${extra}</div>`;
+  const bk = master ? 'master' : 'bri';
   if (l.mode === 'white') {
-    h += '<section class="panel glass" style="flex:1.5"><div class="ph"><h2 class="lbl">Brightness</h2><span class="num" style="font-size:48px;line-height:48px" data-t="bri"></span></div>'
-      + `<div class="row" style="flex:1;min-height:64px">${fader('bri', 'fill', 'Brightness')}</div>`
-      + `<div class="grid" style="grid-template-columns:repeat(4,1fr)">${[-10, -1, 1, 10].map((d) => `<button class="ctl" style="height:56px" data-act="step" data-arg="${d}">${d > 0 ? '+' : '−'}${Math.abs(d)}</button>`).join('')}</div></section>`
-      + '<section class="panel glass" style="flex:1.3"><div class="ph"><h2 class="lbl">Colour temperature</h2><span class="num" data-t="cct"></span></div>'
-      + `<div class="row" style="flex:1;min-height:52px">${fader('cct', 'grad', 'Colour temperature')}</div>`
-      + `<div class="grid" style="grid-template-columns:repeat(5,1fr);gap:6px">${[2700, 3200, 4300, 5600, 6500].map((kv) => { const off = kv < l.cctMin || kv > l.cctMax; return `<button class="ctl${l.cct === kv ? ' on' : ''}" style="height:52px;font-size:16px${off ? ';opacity:.35' : ''}" data-act="preset" data-arg="${kv}"${off ? ' disabled' : ''}>${kv}</button>`; }).join('')}</div></section>`;
-    if (l.gm) h += '<section class="panel glass" style="flex:.9"><div class="ph"><h2 class="lbl">Tint · green / magenta</h2><span class="num" data-t="tint"></span></div>'
-      + `<div class="row" style="flex:1;min-height:52px"><button class="ctl" style="width:60px" data-act="tintStep" data-arg="-1" aria-label="More green">G</button>${fader('tint', 'grad tint', 'Green magenta tint')}<button class="ctl" style="width:60px" data-act="tintStep" data-arg="1" aria-label="More magenta">M</button></div></section>`;
+    h += `<section class="panel glass fit" style="flex:1.5 0 auto"><div class="ph"><h2 class="lbl">Brightness</h2><span class="num bign" data-t="${bk}"></span></div>`
+      + `<div class="row fr l">${fader(bk, 'fill', 'Brightness')}</div>`
+      + `<div class="grid" style="grid-template-columns:repeat(4,1fr)">${[-10, -1, 1, 10].map((d) => `<button class="ctl stepb" data-act="step" data-arg="${d}">${d > 0 ? '+' : '−'}${Math.abs(d)}</button>`).join('')}</div></section>`
+      + '<section class="panel glass fit" style="flex:1.3 0 auto"><div class="ph"><h2 class="lbl">Colour temperature</h2><span class="num" data-t="cct"></span></div>'
+      + `<div class="row fr">${fader('cct', 'grad', 'Colour temperature')}</div>`
+      + `<div class="grid" style="grid-template-columns:repeat(5,1fr);gap:6px">${[2700, 3200, 4300, 5600, 6500].map((kv) => { const off = kv < l.cctMin || kv > l.cctMax; return `<button class="ctl preb${l.cct === kv ? ' on' : ''}"${off ? ' style="opacity:.35" disabled' : ''} data-act="preset" data-arg="${kv}">${kv}</button>`; }).join('')}</div></section>`;
+    if (l.gm) h += '<section class="panel glass fit" style="flex:.9 0 auto"><div class="ph"><h2 class="lbl">Tint · green / magenta</h2><span class="num" data-t="tint"></span></div>'
+      + `<div class="row fr"><button class="ctl" style="width:60px" data-act="tintStep" data-arg="-1" aria-label="More green">G</button>${fader('tint', 'grad tint', 'Green magenta tint')}<button class="ctl" style="width:60px" data-act="tintStep" data-arg="1" aria-label="More magenta">M</button></div></section>`;
   } else {
-    h += '<section class="panel glass" style="flex:1.1"><div class="ph" style="align-items:center"><h2 class="lbl">Hue</h2><span class="row" style="align-items:center;gap:10px"><span data-bg="swatch" style="width:64px;height:32px;border-radius:10px;border:2px solid rgba(255,255,255,.8)"></span><span class="num" data-t="hue"></span></span></div>'
-      + `<div class="row" style="flex:1;min-height:60px">${fader('hue', 'grad', 'Hue')}</div></section>`
-      + `<section class="panel glass" style="flex:1.7"><div class="ph"><h2 class="lbl">Saturation</h2><span class="num" data-t="sat"></span></div><div class="row" style="flex:1;min-height:52px">${fader('sat', 'grad', 'Saturation', 'satgrad')}</div>`
-      + `<div class="ph"><h2 class="lbl">Brightness</h2><span class="num" data-t="bri"></span></div><div class="row" style="flex:1;min-height:52px">${fader('bri', 'fill', 'Brightness')}</div></section>`
-      + '<section class="panel glass" style="flex:1.3"><h2 class="lbl">Presets</h2><div class="grid" style="flex:1;grid-template-columns:repeat(3,1fr);grid-auto-rows:1fr">'
-      + [['Red', 0], ['Amber', 35], ['Green', 120], ['Cyan', 180], ['Blue', 215], ['Magenta', 300]].map((p) => { const on = l.hue === p[1] && l.sat === 100; return `<button class="ctl" style="min-height:52px;font-size:14px;display:flex;align-items:center;gap:7px;padding:0 8px${on ? ';border:2px solid var(--sel)' : ''}" data-act="cpreset" data-arg="${p[1]}"><i style="width:26px;height:26px;flex:none;border-radius:9px;border:1px solid rgba(128,128,128,.6);background:hsl(${p[1]},100%,50%)"></i>${p[0]}</button>`; }).join('') + '</div></section>';
+    h += '<section class="panel glass fit" style="flex:1.1 0 auto"><div class="ph" style="align-items:center"><h2 class="lbl">Hue</h2><span class="row" style="align-items:center;gap:10px"><span data-bg="swatch" style="width:64px;height:32px;border-radius:10px;border:2px solid rgba(255,255,255,.8)"></span><span class="num" data-t="hue"></span></span></div>'
+      + `<div class="row fr l">${fader('hue', 'grad', 'Hue')}</div></section>`
+      + `<section class="panel glass fit" style="flex:1.7 0 auto"><div class="ph"><h2 class="lbl">Saturation</h2><span class="num" data-t="sat"></span></div><div class="row fr">${fader('sat', 'grad', 'Saturation', 'satgrad')}</div>`
+      + `<div class="ph"><h2 class="lbl">Brightness</h2><span class="num" data-t="${bk}"></span></div><div class="row fr">${fader(bk, 'fill', 'Brightness')}</div></section>`
+      + '<section class="panel glass fit" style="flex:1.3 0 auto"><h2 class="lbl">Presets</h2><div class="grid" style="flex:1;grid-template-columns:repeat(3,1fr);grid-auto-rows:1fr">'
+      + [['Red', 0], ['Amber', 35], ['Green', 120], ['Cyan', 180], ['Blue', 215], ['Magenta', 300]].map((p) => { const on = l.hue === p[1] && l.sat === 100; return `<button class="ctl" style="min-height:48px;font-size:14px;display:flex;align-items:center;gap:7px;padding:0 8px${on ? ';border:2px solid var(--sel)' : ''}" data-act="cpreset" data-arg="${p[1]}"><i style="width:26px;height:26px;flex:none;border-radius:9px;border:1px solid rgba(128,128,128,.6);background:hsl(${p[1]},100%,50%)"></i>${p[0]}</button>`; }).join('') + '</div></section>';
   }
-  return h + (k === 'held' ? '</div>' : '');
+  return h;
+}
+// All lights: one White / Colour setting sent to every connected light at once.
+function vMaster(withBack) {
+  const m = M();
+  const h = `<header class="hdr">${withBack ? `<button class="ib glass" data-act="nav" data-arg="lights" aria-label="Back to lights">${I.back}</button>` : `<span class="orb" data-bg="swatch" style="width:48px;height:48px;border-radius:16px;border-width:3px"></span>`}`
+    + `<div class="tt"><h1 style="font-size:24px">All lights</h1><span class="sub">${okCount()} connected light${okCount() === 1 ? '' : 's'} follow this</span></div>`
+    + `${tog('toggleAll', '', svc.anyOn(), 'All lights on or off', !withBack)}</header>`;
+  const note = m.mode === 'colour' && !m.rgbAll ? '<p class="sub" style="flex:none;padding:0 4px">White-only lights keep their white setting.</p>' : '';
+  return h + '<div class="scroll bleed" style="gap:inherit">' + controls(m, '', true) + note + '</div>';
 }
 function vLightSet() {
   const l = cur(); if (!l) return '';
@@ -225,10 +258,10 @@ function tabs(cls) {
 }
 
 /* ---------- live bindings: faders and readouts follow the light without a full redraw ---------- */
-let F = {}, B = {};
+let F = {}, B = {}, TILEF = () => {};
 function bind() {
-  const L = () => cur() || {};
-  const put = (patch) => { const l = cur(); if (!l) return; svc.set(l.id, patch); Object.assign(l, patch); };
+  const L = () => (inMaster() ? M() : cur() || {});
+  const put = (patch) => { if (inMaster()) return setAll(patch); const l = cur(); if (!l) return; svc.set(l.id, patch); Object.assign(l, patch); };
   F = {
     master: { min: 0, max: 100, step: 1, get: () => svc.master, set: (v) => svc.setMaster(v) },
     bri: { min: 0, max: 100, step: 1, get: () => L().bri, set: (v) => put({ bri: v }) },
@@ -237,11 +270,17 @@ function bind() {
     hue: { min: 0, max: 360, step: 1, get: () => L().hue, set: (v) => put({ hue: v }) },
     sat: { min: 0, max: 100, step: 1, get: () => L().sat, set: (v) => put({ sat: v }) },
   };
+  TILEF = () => { for (const x of LS) {
+    F['b_' + x.id] = { min: 0, max: 100, step: 1, get: () => (get(x.id) || x).bri, set: (v) => { svc.set(x.id, { bri: v }); const y = get(x.id); if (y) y.bri = v; } };
+    B['b_' + x.id] = () => { const y = get(x.id) || x; return y.st.k === 'ok' && y.on ? y.bri + '%' : 'OFF'; };
+  } };
   B = {
     master: () => svc.master + '%', bri: () => L().bri + '%', cct: () => L().cct + 'K',
     tint: () => { const t = L().tint; return t === 0 ? '0' : t < 0 ? 'G' + -t : 'M' + t; }, hue: () => L().hue + '°', sat: () => L().sat + '%',
     swatch: () => css(rgbOf(L())), satgrad: () => `linear-gradient(90deg,#fff,hsl(${L().hue},100%,50%))`,
+    mswatch: () => css(rgbOf(M())),
   };
+  TILEF();
 }
 const GRAD = { cct: 'linear-gradient(90deg,#FFA94D,#FFC078 13%,#FFDDB8 42%,#FFF4E8 76%,#E4EDFF)', tint: 'linear-gradient(90deg,#35C977,#3A3D43 50%,#E060C4)', hue: 'linear-gradient(90deg,#f00,#ff0 17%,#0f0 33%,#0ff 50%,#00f 67%,#f0f 83%,#f00)' };
 function sync() {
@@ -288,10 +327,10 @@ function render() {
   if (isLap) {
     h = `<header class="hdr"><div class="tt"><h1>Studio Lights</h1><span class="sub">${subLine()}${svc.live ? ' · ' + esc(svc.live) + ' is live' : ''}</span></div>${ctrlSeg()}${tabs('')}<button class="tb glass" data-act="addOpen" style="display:flex;align-items:center;gap:8px">${I.plus}Add light</button></header><div class="split">`;
     if (S.page === 'hub' || S.page === 'display') h += `<div class="col">${vHub(true)}</div><div class="col">${vDisplay()}</div>`;
-    else h += `<div class="col">${vList(S.sel)}</div><div class="col">${LS.length ? (S.page === 'lightset' ? vLightSet() : vLight(false)) : ''}</div>`;
+    else h += `<div class="col">${vList(inMaster() ? null : S.sel)}</div><div class="col">${LS.length ? (inMaster() ? vMaster(false) : S.page === 'lightset' ? vLightSet() : vLight(false)) : ''}</div>`;
     h += '</div>';
   } else {
-    const v = S.page === 'light' ? vLight(true) : S.page === 'lightset' ? vLightSet() : S.page === 'hub' ? vHub() : S.page === 'display' ? vDisplay() : vLights();
+    const v = S.page === 'master' ? vMaster(true) : S.page === 'light' ? vLight(true) : S.page === 'lightset' ? vLightSet() : S.page === 'hub' ? vHub() : S.page === 'display' ? vDisplay() : vLights();
     h = `<div class="col">${v}</div>${S.page === 'lights' || S.page === 'hub' || S.page === 'display' ? tabs('tabs') : ''}`;
   }
   // Update the screen in place: only the bits that changed are touched, so scrolling, focus and the
@@ -317,11 +356,12 @@ const A = {
   open(id) { S.sel = id; S.confirm = false; if (!lap()) { S.page = 'light'; history.pushState({ p: 'light' }, ''); } else if (S.page !== 'lights' && S.page !== 'light' && S.page !== 'lightset') S.page = 'lights'; else S.page = 'light'; },
   toggle(id) { const l = get(id); if (l && l.st.k === 'ok') svc.set(id, { on: !l.on }); },
   toggleAll() { svc.allOnOff(); },
-  step(d) { const l = cur(); if (l) svc.set(l.id, { bri: Math.max(0, Math.min(100, l.bri + +d)) }); },
-  preset(k) { svc.set(S.sel, { cct: +k }); },
-  tintStep(d) { const l = cur(); if (l) svc.set(l.id, { tint: Math.max(-10, Math.min(10, l.tint + +d)) }); },
-  mode(m) { svc.set(S.sel, { mode: m }); },
-  cpreset(h) { svc.set(S.sel, { mode: 'colour', hue: +h, sat: 100 }); },
+  step(d) { if (inMaster()) return svc.setMaster(Math.max(0, Math.min(100, svc.master + +d))); const l = cur(); if (l) svc.set(l.id, { bri: Math.max(0, Math.min(100, l.bri + +d)) }); },
+  preset(k) { if (inMaster()) return setAll({ mode: 'white', cct: +k }); svc.set(S.sel, { cct: +k }); },
+  tintStep(d) { if (inMaster()) return setAll({ tint: Math.max(-10, Math.min(10, MS.tint + +d)) }); const l = cur(); if (l) svc.set(l.id, { tint: Math.max(-10, Math.min(10, l.tint + +d)) }); },
+  mode(m) { if (inMaster()) return setAll({ mode: m }); svc.set(S.sel, { mode: m }); },
+  cpreset(h) { if (inMaster()) return setAll({ mode: 'colour', hue: +h, sat: 100 }); svc.set(S.sel, { mode: 'colour', hue: +h, sat: 100 }); },
+  openMaster() { S.page = 'master'; if (!lap()) history.pushState({ p: 'master' }, ''); },
   addOpen() { S.sheet = true; }, addClose() { S.sheet = false; },
   addPick(b) { S.sheet = false; if (b === 'hub') { S.page = 'hub'; return; } S.page = 'lights'; svc.add(b); },
   fix(id) { svc.fix(id); },
@@ -382,7 +422,7 @@ app.addEventListener('keydown', (e) => {
   e.preventDefault(); const k = F[f.dataset.f]; k.set(Math.max(k.min, Math.min(k.max, k.get() + d * k.step))); sync();
 });
 // The phone's back gesture leaves a light's screen instead of the app.
-window.addEventListener('popstate', () => { if (S.page === 'lightset') S.page = 'light'; else if (S.page === 'light') S.page = 'lights'; render(); });
+window.addEventListener('popstate', () => { if (S.page === 'lightset') S.page = 'light'; else if (S.page === 'light' || S.page === 'master') S.page = 'lights'; render(); });
 
 /* ---------- fader dragging: drag or tap anywhere on the track ---------- */
 let drag = null, pending = false;

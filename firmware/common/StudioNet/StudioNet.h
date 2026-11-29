@@ -134,12 +134,12 @@ inline bool hubMode = false;
 // "incorrect password". So whenever a phone probes or associates, the hub keeps Bluetooth
 // connects/scans off for 15 s (at most 40 s at a stretch, then a 20 s break so lights still reconnect).
 inline volatile uint32_t quietStart = 0, quietEnd = 0;
-inline void phoneKnocking() {
+inline void phoneKnocking(uint32_t ms = 4000) {
   uint32_t now = millis();
   if (quietEnd && (int32_t)(now - quietEnd) < 0) { /* in a window: extend, capped */ }
-  else if (quietEnd && now - quietEnd < 20000) return;  // Bluetooth's turn
+  else if (quietEnd && now - quietEnd < 6000) return;  // Bluetooth's turn
   else quietStart = now;
-  uint32_t e = now + 15000, cap = quietStart + 40000;
+  uint32_t e = now + ms, cap = quietStart + 10000;
   quietEnd = ((int32_t)(e - cap) > 0 ? cap : e) | 1;
 }
 inline bool hotspotBusy() { return quietEnd && (int32_t)(millis() - quietEnd) < 0; }
@@ -192,8 +192,12 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
     apMode = true;
     esp_coex_preference_set(ESP_COEX_PREFER_WIFI);  // Wi-Fi wins radio time over Bluetooth
     esp_wifi_set_event_mask(WIFI_EVENT_MASK_NONE);    // deliver probe requests so we see a phone coming
-    WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t) { phoneKnocking(); }, ARDUINO_EVENT_WIFI_AP_PROBEREQRECVED);
-    WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t) { phoneKnocking(); }, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
+    WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) {
+      // A phone already on the hotspot (or just probing around) doesn't need Bluetooth to wait.
+      wifi_sta_list_t l; if (esp_wifi_ap_get_sta_list(&l) == ESP_OK) for (int i = 0; i < l.num; i++) if (!memcmp(l.sta[i].mac, info.wifi_ap_probereqrecved.mac, 6)) return;
+      phoneKnocking(3000);
+    }, ARDUINO_EVENT_WIFI_AP_PROBEREQRECVED);
+    WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t) { phoneKnocking(8000); }, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
     Serial.printf("Hotspot '%s' (password %s): http://192.168.4.1/\n", FIELD_SSID, apPass().length() ? apPass().c_str() : "none");
     hubMode = true;
     WiFi.setAutoReconnect(false);  // never let the radio retry on its own: it knocks phones off the hotspot

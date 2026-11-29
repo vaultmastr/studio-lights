@@ -868,8 +868,8 @@ function startDemo() {
   demo = true;
   for (const l of [...lights.values()]) if (l instanceof DemoLight) lights.delete(l.id);
   [
-    new DemoLight('demo-key', 'Key', 'TL97C', 'Neewer', { bri: 80, cct: 5600 }, { sig: 3 }),
-    new DemoLight('demo-fill', 'Fill', 'RC 60C', 'SmallRig', { bri: 45, cct: 4300 }, { sig: 2, via: 'hub' }),
+    new DemoLight('demo-key', 'NEEWER-TL97C', 'TL97C', 'Neewer', { bri: 80, cct: 5600 }, { sig: 3 }),
+    new DemoLight('demo-fill', 'Smallrig 60C Mesh Device', 'RC 60C', 'SmallRig', { bri: 45, cct: 4300 }, { sig: 2, via: 'hub' }),
     new DemoLight('demo-hair', 'Hair', 'TL21C', 'Neewer', { bri: 60, cct: 3200 }, { sig: 1, status: 'wait', error: 'Reconnecting…' }),
     new DemoLight('demo-back', 'Backdrop', 'TL90C', 'Neewer', { mode: 'hsi', bri: 70, hue: 215, sat: 85 }, { sig: 3 }),
     new DemoLight('demo-prac', 'Desk lamp', 'TL90C', 'Neewer', { bri: 30, cct: 2700 }, { sig: 1, status: 'off', retrying: true }),

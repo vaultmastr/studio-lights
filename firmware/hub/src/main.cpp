@@ -695,13 +695,15 @@ static void probePrefix(Light *l) {
 }
 
 // ---------- connecting ----------
-static uint32_t retryWait(Light *l) { return l->tries > 8 ? RETRY_IDLE_MS : min<uint32_t>(RETRY_MAX_MS, RETRY_MIN_MS << min<uint32_t>(l->tries, 3)); }
+// A light that was switched off and on should be back within a couple of seconds: try every 1.5 s
+// for the first few minutes, then every 5 s (each try takes at most 3 s of radio time).
+static uint32_t retryWait(Light *l) { return l->tries < 120 ? 1500 : 5000; }
 
 static bool bleConnect(Light *l) {
   if (!l->client) {
     l->client = NimBLEDevice::createClient();
     if (!l->client) { l->err = "No free Bluetooth slots (9 lights max)"; return false; }
-    l->client->setConnectTimeout(5);
+    l->client->setConnectTimeout(3);
     l->client->setConnectionParams(12, 24, 0, 600);
   }
   while (l->writing) delay(2);  // the writer task may still be finishing a write on the old link
