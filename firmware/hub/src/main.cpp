@@ -18,6 +18,7 @@
 #include <HTTPUpdate.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include <WebSocketsClient.h>
 #include <vector>
 #include <map>
 #include "mbedtls/ecdh.h"
@@ -75,6 +76,10 @@ struct Light {
   bool configured = false, unprovisioned = false;
   int8_t prefix = -1;
   mesh::Reasm reasm;
+  // Range extenders. On the main hub: which extender holds this light right now.
+  String via; uint32_t viaSeen = 0; int8_t viaRssi = 0;
+  // On an extender: the main hub (or another extender) holds it; when it last became free.
+  bool elsewhere = false, repC = false; uint32_t freeSince = 0;
 };
 
 static std::vector<Light *> lights;
@@ -85,6 +90,9 @@ static SemaphoreHandle_t meshMtx;
 struct MeshLock { MeshLock() { xSemaphoreTakeRecursive(meshMtx, portMAX_DELAY); } ~MeshLock() { xSemaphoreGiveRecursive(meshMtx); } };
 
 static uint32_t lastUserCmd = 0;
+static bool isExt = false;  // this board is a range extender for a main hub (studionet::extMode)
+static bool linked = false;  // extender: linked to the main hub
+static void extSend(const JsonDocument &d);
 static volatile bool listDirty = true, saveDirty = false, scanning = false, scanRequested = false, updateRequested = false;
 static uint32_t saveAt = 0, lastScan = 0;
 struct Found { std::string addr; uint8_t type; std::string name; bool neewer, srNew, srProxy; std::string svcData; };
@@ -189,12 +197,15 @@ static String lightsJson() {
     JsonObject o = arr.add<JsonObject>();
     bool sr = l->kind == Kind::SmallRig;
     o["id"] = l->id; o["name"] = l->name; o["kind"] = sr ? "smallrig" : "neewer"; o["bleName"] = l->bleName;
-    o["mac"] = l->addr; o["connected"] = l->ctl != nullptr;
+    bool viaExt = l->via.length() && !l->ctl;
+    o["mac"] = l->addr; o["at"] = l->addrType; o["connected"] = l->ctl != nullptr || viaExt;
+    if (viaExt) o["via"] = l->via;
     if (l->role.length()) o["role"] = l->role;
     if (l->tag.length()) o["tag"] = l->tag;
     if (l->ctl && l->rssi) o["rssi"] = l->rssi;
-    if (l->err.length()) o["error"] = l->err;
-    if (l->progress >= 0) o["progress"] = l->progress;
+    else if (viaExt && l->viaRssi) o["rssi"] = l->viaRssi;
+    if (!viaExt && l->err.length()) o["error"] = l->err;
+    if (!viaExt && l->progress >= 0) o["progress"] = l->progress;
     JsonObject caps = o["caps"].to<JsonObject>();
     if (sr) { caps["rgb"] = true; caps["gm"] = true; caps["cctMin"] = 2700; caps["cctMax"] = 6500; }
     else {
@@ -208,6 +219,7 @@ static String lightsJson() {
 
 // ---------- persistence ----------
 static void saveLights() {
+  if (isExt) return;  // an extender's list is the main hub's
   JsonDocument doc;
   JsonArray arr = doc.to<JsonArray>();
   {
@@ -240,6 +252,7 @@ static Light *addLight(Kind kind, const String &addr, uint8_t type, const String
   return l;
 }
 static void loadLights() {
+  if (isExt) return;
   JsonDocument doc;
   if (deserializeJson(doc, prefs.getString("lights", "[]"))) return;
   for (JsonObject o : doc.as<JsonArray>()) {
@@ -260,6 +273,18 @@ static void markSave() { saveDirty = true; saveAt = millis() + 3000; }
 
 // ---------- WebSocket ----------
 static String joining, joinFailed;
+// Range extenders linked to this (main) hub over its WebSocket.
+struct Ext { uint32_t cid; String name, version; };
+static std::vector<Ext> exts;
+static Ext *extOf(uint32_t cid) { for (auto &e : exts) if (e.cid == cid) return &e; return nullptr; }
+// The van Wi-Fi, so an extender can hop on it to fetch updates.
+static String extCfgJson() {
+  JsonDocument d; d["t"] = "extcfg";
+  JsonArray a = d["nets"].to<JsonArray>();
+  for (auto &n : nets) { JsonObject o = a.add<JsonObject>(); o["ssid"] = n.ssid; o["pass"] = n.pass; o["hotspot"] = n.hotspot; }
+  String s; serializeJson(d, s); return s;
+}
+static void toExts(const String &s) { for (auto &e : exts) ws.text(e.cid, s); }
 static uint32_t apRestartAt = 0;
 static uint32_t joinStart = 0;
 static String helloJson() {
@@ -273,6 +298,16 @@ static String helloJson() {
   for (auto &n : nets) a.add(n.ssid);
   if (joining.length()) d["joining"] = joining;
   if (joinFailed.length()) d["joinFailed"] = joinFailed;
+  d["role"] = isExt ? "ext" : "main";
+  Lock lk;
+  if (!exts.empty()) {
+    JsonArray xa = d["exts"].to<JsonArray>();
+    for (auto &e : exts) {
+      JsonObject x = xa.add<JsonObject>(); x["name"] = e.name; x["version"] = e.version;
+      int n = 0; for (auto *l : lights) if (!l->forgotten && l->via == e.name && !l->ctl) n++;
+      x["lights"] = n;
+    }
+  }
   String s; serializeJson(d, s); return s;
 }
 static void broadcastState(Light *l) {
@@ -315,8 +350,48 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
   JsonDocument m;
   if (deserializeJson(m, data, len)) return;
   String t = m["t"] | "";
+  if (t == "ext") {  // a range extender introducing itself
+    String name = m["name"] | "extender";
+    {
+      Lock lk;
+      Ext *e = extOf(client->id());
+      if (!e) { exts.push_back({client->id(), name, ""}); e = &exts.back(); hlog("Range extender %s linked (%s)\n", name.c_str(), client->remoteIP().toString().c_str()); }
+      e->name = name; e->version = m["version"] | "";
+    }
+    client->text(extCfgJson());
+    ws.textAll(helloJson());
+    return;
+  }
+  if (t == "extst") {  // which lights an extender holds
+    Lock lk;
+    Ext *e = extOf(client->id());
+    if (!e || !m["lights"].is<JsonArray>()) return;
+    uint32_t now = millis();
+    for (JsonObject o : m["lights"].as<JsonArray>()) {
+      Light *l = findLight(o["id"] | "");
+      if (!l) continue;
+      if (o["c"] | false) {
+        if (l->ctl) continue;  // this hub has it too: the main hub wins, the extender lets go
+        if (l->via != e->name) { l->via = e->name; listDirty = true; hlog("%s via %s\n", l->name.c_str(), e->name.c_str()); }
+        l->viaSeen = now;
+        int8_t r = o["r"] | 0;
+        if (abs(r - l->viaRssi) >= 4) { l->viaRssi = r; listDirty = true; }
+      } else if (l->via == e->name) { l->via = ""; listDirty = true; }
+    }
+    return;
+  }
+  if (t == "found") {  // a new Neewer only an extender can see
+    String addr = m["addr"] | "";
+    Lock lk;
+    if (!extOf(client->id())) return;
+    if (addr.length() != 17 || findByAddr(addr)) return;
+    Light *l = addLight(Kind::Neewer, addr, m["type"] | 0, m["name"] | "");
+    hlog("New Neewer %s (%s) seen by an extender\n", l->name.c_str(), l->addr.c_str());
+    listDirty = true; markSave();
+    return;
+  }
   if (t != "ping" && t != "hello") lastUserCmd = millis();
-  if (t == "scan") { scanRequested = true; return; }
+  if (t == "scan") { scanRequested = true; toExts("{\"t\":\"scan\"}"); return; }
   if (t == "update") { updateRequested = true; return; }
   if (t == "wifiscan") { requestScan(); return; }
   if (t == "ping") { client->text("{\"t\":\"pong\",\"n\":" + String((uint32_t)(m["n"] | 0)) + "}"); return; }
@@ -338,9 +413,10 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
   }
   if (t == "wifi") {
     String ssid = m["ssid"] | "";
-    if (m["remove"] | false) { removeNet(ssid); ws.textAll(helloJson()); return; }
+    if (m["remove"] | false) { removeNet(ssid); ws.textAll(helloJson()); toExts(extCfgJson()); return; }
     if (!ssid.length()) return;
     addNet(ssid, m["pass"] | "", false);
+    toExts(extCfgJson());
     joining = ssid; joinStart = millis(); joinFailed = "";
     joinNow(ssid);
     ws.textAll(helloJson());
@@ -375,6 +451,14 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
 
 static void onWsEvent(AsyncWebSocket *, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len) {
   if (type == WS_EVT_CONNECT) { client->text(helloJson()); client->text(lightsJson()); client->text(scenesJson()); }
+  if (type == WS_EVT_DISCONNECT) {
+    Lock lk;
+    for (size_t i = 0; i < exts.size(); i++) if (exts[i].cid == client->id()) {
+      hlog("Range extender %s dropped\n", exts[i].name.c_str());
+      for (auto *l : lights) if (l->via == exts[i].name) l->via = "";
+      exts.erase(exts.begin() + i); listDirty = true; break;
+    }
+  }
   if (type == WS_EVT_DATA) {
     auto *info = (AwsFrameInfo *)arg;
     if (info->final && info->index == 0 && info->len == len && info->opcode == WS_TEXT) handleMsg(client, (const char *)data, len);
@@ -471,6 +555,12 @@ static void absorbFound() {
       continue;
     }
     if (known) continue;
+    if (isExt) {
+      if (f.neewer && !f.srNew && linked) {
+        JsonDocument d; d["t"] = "found"; d["addr"] = f.addr; d["type"] = f.type; d["name"] = f.name; extSend(d);
+      }
+      continue;
+    }
     Lock lk;
     if (f.srNew) {
       Light *l = addLight(Kind::SmallRig, addr, f.type, S(f.name));
@@ -876,6 +966,187 @@ static void runUpdate() {
   wsMsg("update", r == HTTP_UPDATE_NO_UPDATES ? "Already up to date." : "Update failed: " + httpUpdate.getLastErrorString(), true);
 }
 
+
+// ---------- range extender ----------
+// A second hub board, flashed with this same firmware, becomes a range extender by itself when it
+// first starts within reach of a hub (see studionet::pickRole). It joins the main hub's StudioLights
+// network, links to its WebSocket like a phone does, and mirrors the main hub's light list (names,
+// Neewer setup, SmallRig mesh keys). Any light the main hub hasn't got (off, or out of its Bluetooth
+// range) the extender picks up and drives; the main hub shows it as connected "via" the extender and
+// passes every change on (the "state" messages it already sends to all phones). Whichever board
+// reaches a light first holds it; when both do, the main hub wins. It follows the main hub's build:
+// when the main hub runs a newer one, the extender hops onto the van Wi-Fi, updates, and comes back.
+static WebSocketsClient hubLink;
+static String mainVersion;
+static uint32_t lastHubCmd = 0, lastReport = 0, extUpdTry = 0, lastExportAsk = 0, linkedAt = 0;
+static const uint32_t EXT_GRACE_MS = 4000;  // a light must be free this long before the extender takes it
+
+void extSend(const JsonDocument &d) { String s; serializeJson(d, s); hubLink.sendTXT(s); }
+static void extAskExport() {
+  if (!linked || millis() - lastExportAsk < 5000) return;
+  lastExportAsk = millis(); hubLink.sendTXT("{\"t\":\"export\"}");
+}
+// Tell the main hub which lights this board holds: on any change, and every 2 s so it knows we're alive.
+static void extReport(bool force) {
+  if (!linked) return;
+  bool changed = force;
+  for (auto *l : lights) if ((l->live && l->ctl != nullptr) != l->repC) changed = true;
+  if (!changed && millis() - lastReport < 2000) return;
+  lastReport = millis();
+  JsonDocument d; d["t"] = "extst";
+  JsonArray a = d["lights"].to<JsonArray>();
+  {
+    Lock lk;
+    for (auto *l : lights) {
+      if (l->forgotten) continue;
+      bool c = l->live && l->ctl; l->repC = c;
+      JsonObject o = a.add<JsonObject>(); o["id"] = l->id; o["c"] = c;
+      if (c && l->rssi) o["r"] = l->rssi;
+    }
+  }
+  extSend(d);
+}
+static String jsonOf(JsonVariantConst v) { String s; serializeJson(v, s); return s; }
+static void extSync(JsonArrayConst arr) {
+  uint32_t now = millis();
+  std::vector<String> seen;
+  bool needExport = false;
+  {
+    Lock lk;
+    for (JsonObjectConst o : arr) {
+      String id = o["id"] | "";
+      if (!id.length()) continue;
+      seen.push_back(id);
+      bool sr = String(o["kind"] | "") == "smallrig";
+      String mac = o["mac"] | "";
+      Light *l = findLight(id);
+      if (!l) {
+        l = addLight(sr ? Kind::SmallRig : Kind::Neewer, mac, o["at"] | 0, o["bleName"] | "");
+        l->id = id; l->freeSince = now; l->lastTry = 0;
+        hlog("Mirroring %s\n", (o["name"] | "light"));
+      } else if (!l->ctl && mac.length() && !l->addr.equalsIgnoreCase(mac)) {
+        l->addr = mac; l->addr.toLowerCase(); l->addrType = o["at"] | 0;
+        if (l->kind == Kind::Neewer) parseMac(l->addr, l->cfg.mac);
+        if (l->client) { NimBLEDevice::deleteClient(l->client); l->client = nullptr; }
+      }
+      l->name = o["name"] | l->name.c_str();
+      if (!sr && o["cfg"].is<JsonObjectConst>()) {
+        JsonDocument before; cfgToJson(l->cfg, before.to<JsonObject>());
+        cfgFromJson(l->cfg, o["cfg"]);
+        JsonDocument after; cfgToJson(l->cfg, after.to<JsonObject>());
+        if (jsonOf(before.as<JsonVariantConst>()) != jsonOf(after.as<JsonVariantConst>())) { l->dirty = true; l->powerDirty = true; }
+      }
+      if (o["state"].is<JsonObjectConst>()) {
+        LightState b = l->st;
+        stateFromJson(l->st, o["state"]);
+        if (b.on != l->st.on) l->powerDirty = true;
+        if (b.on != l->st.on || b.hsi != l->st.hsi || b.bri != l->st.bri || b.cct != l->st.cct || b.gm != l->st.gm || b.hue != l->st.hue || b.sat != l->st.sat) l->dirty = true;
+      }
+      bool c = o["connected"] | false;
+      String via = o["via"] | "";
+      bool elsewhere = c && via != hostName;
+      if (l->elsewhere && !elsewhere) l->freeSince = now;
+      l->elsewhere = elsewhere;
+      if (sr && !l->unicast) needExport = true;
+    }
+    for (auto *l : lights) {
+      bool keep = false;
+      for (auto &id : seen) if (id == l->id) { keep = true; break; }
+      if (!keep && !l->forgotten) { l->forgotten = true; hlog("Main hub forgot %s\n", l->name.c_str()); }
+    }
+  }
+  if (needExport) extAskExport();
+}
+// SmallRig mesh keys from the main hub. This board talks to the lights from its own mesh address.
+static void extMesh(JsonObjectConst mo) {
+  if (!mo["netKey"].is<const char *>()) return;
+  {
+    MeshLock ml;
+    net.netKey = mesh::unhex(mo["netKey"].as<std::string>()); net.appKey = mesh::unhex(mo["appKey"].as<std::string>());
+    net.iv = mo["iv"] | 0;
+    net.derive();
+  }
+  Lock lk;
+  for (JsonPairConst kv : mo["nodes"].as<JsonObjectConst>()) {
+    Light *l = findLight(kv.key().c_str());
+    if (!l || l->kind != Kind::SmallRig) continue;
+    JsonObjectConst n = kv.value();
+    l->unicast = n["addr"] | 0; l->elems = n["elems"] | 1; l->elem = n["elem"] | 0;
+    l->devKey = mesh::unhex(n["devKey"] | ""); l->configured = n["configured"] | false; l->prefix = n["prefix"] | -1;
+    l->unprovisioned = false;
+  }
+}
+static void extOnMsg(const char *data, size_t len) {
+  JsonDocument m;
+  if (deserializeJson(m, data, len)) return;
+  String t = m["t"] | "";
+  if (t == "hello") {
+    mainVersion = m["version"] | "";
+    if (m["appass"].is<const char *>()) { String p = m["appass"].as<String>(); if (p != hubPass()) prefs.putString("hubpass", p); }
+  } else if (t == "lights" && m["lights"].is<JsonArray>()) extSync(m["lights"].as<JsonArrayConst>());
+  else if (t == "state") {
+    lastHubCmd = millis();
+    Lock lk;
+    Light *l = findLight(m["id"] | "");
+    if (!l) return;
+    bool wasOn = l->st.on;
+    stateFromJson(l->st, m["state"]);
+    if (l->st.on != wasOn) l->powerDirty = true;
+    l->dirty = true;
+  } else if (t == "export" && m["mesh"].is<JsonObject>()) extMesh(m["mesh"].as<JsonObjectConst>());
+  else if (t == "extcfg" && m["nets"].is<JsonArray>()) {
+    std::vector<Net> nn;
+    for (JsonObject o : m["nets"].as<JsonArray>()) nn.push_back({o["ssid"] | "", o["pass"] | "", o["hotspot"] | false});
+    bool same = nn.size() == nets.size();
+    for (size_t i = 0; same && i < nn.size(); i++) same = nn[i].ssid == nets[i].ssid && nn[i].pass == nets[i].pass && nn[i].hotspot == nets[i].hotspot;
+    if (!same) { nets = nn; saveNets(); hlog("Got %u Wi-Fi network(s) from the main hub, for updates\n", (unsigned)nn.size()); }
+  } else if (t == "scan") scanRequested = true;
+}
+static void extBegin() {
+  uint8_t mac[6]; WiFi.macAddress(mac);
+  { MeshLock ml; net.src = 0x7000 | (((mac[4] << 8) | mac[5]) & 0x0fff); }  // its own mesh address, clear of the lights'
+  hubLink.onEvent([](WStype_t type, uint8_t *p, size_t len) {
+    if (type == WStype_CONNECTED) {
+      linked = true; linkedAt = millis();
+      { Lock lk; for (auto *l : lights) l->freeSince = millis() + 6000; }  // a main hub that just started gets first go
+      JsonDocument d; d["t"] = "ext"; d["name"] = hostName; d["version"] = FW_VERSION; extSend(d);
+      lastExportAsk = 0; extAskExport();
+      hlog("Linked to the main hub\n");
+    } else if (type == WStype_DISCONNECTED) {
+      if (linked) hlog("Lost the main hub; holding the lights we have\n");
+      linked = false;
+    } else if (type == WStype_TEXT) extOnMsg((const char *)p, len);
+  });
+  hubLink.begin("192.168.4.1", 80, "/ws");
+  hubLink.setReconnectInterval(3000);
+}
+// Follow the main hub's build, once nobody has touched the lights for 2 minutes.
+static void extUpdate() {
+  uint32_t now = millis();
+  if (!linked || !mainVersion.length() || mainVersion == FW_VERSION || mainVersion == "dev" || mainVersion == "check" || String(FW_VERSION) == "dev") return;
+  if (now < 60000 || now - lastHubCmd < 120000 || (extUpdTry && now - extUpdTry < 30UL * 60 * 1000)) return;
+  extUpdTry = now;
+  hlog("Main hub runs %s, this extender %s: updating\n", mainVersion.c_str(), FW_VERSION);
+  hubLink.disconnect(); linked = false;
+  if (joinVan()) runUpdate();  // restarts when it worked
+  else hlog("No van Wi-Fi in reach for the update. Trying again in 30 min\n");
+  joinHubAp();
+}
+// Lights the main hub reports as held elsewhere: let go, so one board drives each light.
+static void extLetGo() {
+  for (auto *l : lights)
+    if (l->elsewhere && l->ctl && l->client && l->client->isConnected()) {
+      hlog("%s: the main hub has it, letting go\n", l->name.c_str());
+      l->live = false; while (l->writing) delay(2);
+      l->client->disconnect();
+    }
+}
+static bool extMayTry(Light *l) {
+  if (!linked || l->elsewhere || (int32_t)(millis() - l->freeSince) < (int32_t)EXT_GRACE_MS) return false;
+  if (l->kind == Kind::SmallRig) return l->unicast && l->configured && !l->unprovisioned && !l->devKey.empty();  // pairing is the main hub's job
+  return true;
+}
+
 // ---------- main ----------
 void setup() {
   Serial.begin(115200);
@@ -884,6 +1155,7 @@ void setup() {
   meshMtx = xSemaphoreCreateRecursiveMutex();
   rxq = xQueueCreate(32, sizeof(Rx));
   studionet::begin("studiolights", true);
+  isExt = studionet::extMode;
   NimBLEDevice::init("StudioLightsHub");
   NimBLEDevice::setPower(ESP_PWR_LVL_P9);
   loadNet();
@@ -891,9 +1163,10 @@ void setup() {
   ws.onEvent(onWsEvent);
   studionet::server.on("/log", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", logText()); });
   studionet::start();
+  if (isExt) extBegin();
   startScan();
   xTaskCreatePinnedToCore(writerTask, "writer", 6144, nullptr, 2, nullptr, 1);
-  hlog("Studio Lights hub %s\n", FW_VERSION);
+  hlog(isExt ? "Studio Lights range extender %s (%s)\n" : "Studio Lights hub %s\n", FW_VERSION, hostName.c_str());
 }
 
 static void reapForgotten() {
@@ -922,6 +1195,9 @@ static void serialCommands() {
       studionet::prefs.remove("appass"); studionet::startAp();
       hlog("Hotspot reset: 'StudioLights' password %s\n", studionet::apPass().c_str());
     }
+    if (line == "role main" || line == "role ext") {  // make this board the main hub, or an extender
+      studionet::prefs.putString("role", line.substring(5)); hlog("Role %s. Restarting\n", line.substring(5).c_str()); delay(300); ESP.restart();
+    }
     line = "";
   }
 }
@@ -934,7 +1210,8 @@ void loop() {
   drainRx(nullptr, nullptr, 0);
   inbox.clear();
   if (updateRequested) { updateRequested = false; runUpdate(); }
-  autoUpdate();
+  if (isExt) { hubLink.loop(); extLetGo(); extReport(false); extUpdate(); }
+  else autoUpdate();
   if (scanRequested) { scanRequested = false; if (!scanning) { foreign.clear(); pairedNew = false; userScan = true; } startScan(); }
   scanReport();
 
@@ -947,14 +1224,18 @@ void loop() {
       Lock lk; l->ctl = nullptr; l->live = false; l->rssi = 0; l->err = "Reconnecting…"; l->lostAt = millis(); l->tries = 0; listDirty = true;
       hlog("Lost %s\n", l->name.c_str());
     }
+    // Held by a range extender: it drives the light, this hub passes changes on.
+    if (!isExt && l->via.length() && millis() - l->viaSeen > 12000) { Lock lk; l->via = ""; listDirty = true; }
+    if (!isExt && l->via.length() && !l->ctl) continue;
+    if (isExt && !l->ctl && !extMayTry(l)) continue;
     if (!l->ctl) anyLost = true;
-    bool settingUp = l->kind == Kind::SmallRig && (l->unprovisioned || !l->configured) && l->tries < 6;
+    bool settingUp = !isExt && l->kind == Kind::SmallRig && (l->unprovisioned || !l->configured) && l->tries < 6;
     if (!l->ctl && !scanning && (settingUp || !studionet::hotspotBusy()) && millis() - l->lastTry > (settingUp ? 4000 : retryWait(l))) {
       l->lastTry = millis(); l->tries++;
       hlog("Connecting %s…\n", l->name.c_str());
       if (l->kind == Kind::SmallRig) connectSmallRig(l); else connectNeewer(l);
       listDirty = true;
-      if (l->ctl) { l->tries = 0; hlog("Connected %s\n", l->name.c_str()); }
+      if (l->ctl) { l->tries = 0; hlog("Connected %s\n", l->name.c_str()); if (isExt) extReport(true); }
       l->lastTry = millis();
       listDirty = true;
       break;  // one blocking connect per loop pass, keeps the web side responsive

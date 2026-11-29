@@ -31,7 +31,10 @@ static const char *FIELD_SSID = "StudioLights";
 static const char *FIELD_PASS = "abcd1234";  // default hotspot password (WPA2 needs 8+ characters)
 // The hub's hotspot password can be changed in the app; "" means an open network.
 inline String apPass() { return prefs.getString("appass", FIELD_PASS); }
-inline void startAp() { String p = apPass(); WiFi.softAP(FIELD_SSID, p.length() ? p.c_str() : nullptr); }
+inline void startAp() { String p = apPass(); WiFi.softAP(FIELD_SSID, p.length() ? p.c_str() : nullptr, 1, 0, 8); }  // 8: phones, laptop and range extenders
+// A range extender (a second hub board) joins the main hub's StudioLights network with the main hub's password.
+inline bool extMode = false;
+inline String hubPass() { return prefs.getString("hubpass", FIELD_PASS); }
 
 inline const char SETUP_HTML[] PROGMEM = R"HTML(<!doctype html><html><head><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Setup</title><style>body{font:16px system-ui;background:#111214;color:#eee;max-width:420px;margin:30px auto;padding:0 16px}
@@ -178,14 +181,67 @@ inline void joinNow(const String &ssid) {
 }
 inline void reconnectNow() { lastJoinTry = 0; joinBackoff = 0; stopJoining(); }
 
+// Range extender: lives on the main hub's StudioLights network (always on, main hub at 192.168.4.1).
+inline uint32_t lastHubJoin = 0;
+inline void joinHubAp() {
+  lastHubJoin = millis();
+  WiFi.disconnect(false); delay(50);
+  WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
+  String p = hubPass();
+  WiFi.begin(FIELD_SSID, p.length() ? p.c_str() : nullptr);
+  joinedSsid = FIELD_SSID;
+}
+inline void keepOnHub() {
+  if (!extMode || WiFi.status() == WL_CONNECTED) return;
+  if (millis() - lastHubJoin > 15000) joinHubAp();
+}
+// Only for an update: hop onto the van Wi-Fi (shared by the main hub) to reach GitHub.
+inline bool joinVan() {
+  loadNets(); if (nets.empty()) return false;
+  int found = WiFi.scanNetworks(false); int k = pickNet(found); WiFi.scanDelete();
+  if (k < 0) return false;
+  WiFi.disconnect(false); delay(100);
+  beginNet(nets[k]);
+  for (int i = 0; i < 30 && WiFi.status() != WL_CONNECTED; i++) delay(500);
+  return WiFi.status() == WL_CONNECTED;
+}
+// A fresh board (no van Wi-Fi saved) that can hear another hub's StudioLights network becomes a range
+// extender for it. Nothing to set up: flash it and power it near the lights the main hub can't reach.
+inline void pickRole() {
+  String role = prefs.getString("role", "");
+  if (role == "ext") { extMode = true; return; }
+  if (role == "main") return;
+  if (prefs.getString("nets", "").length() || prefs.getString("ssid", "").length()) return;
+  WiFi.mode(WIFI_STA);
+  for (int tries = 0; tries < 2 && !extMode; tries++) {
+    int n = WiFi.scanNetworks(false);
+    for (int i = 0; i < n; i++) if (WiFi.SSID(i) == FIELD_SSID) extMode = true;
+    WiFi.scanDelete();
+  }
+  if (extMode) { prefs.putString("role", "ext"); Serial.println("Another hub is here: this board is its range extender."); }
+}
+
 inline void begin(const char *defaultHost, bool alwaysAp) {
   prefs.begin("studionet", false);
   hostName = prefs.getString("host", defaultHost);
+  if (alwaysAp) pickRole();
+  if (extMode) {
+    uint8_t mac[6]; WiFi.macAddress(mac);
+    char h[40]; snprintf(h, sizeof h, "%s-ext-%02x%02x", defaultHost, mac[4], mac[5]);
+    hostName = h;
+    alwaysAp = false;
+  }
   String ssid = prefs.getString("ssid", ""), pass = prefs.getString("pass", "");
   WiFi.setHostname(hostName.c_str());
   WiFi.persistent(false);
 
-  if (alwaysAp) {
+  if (extMode) {
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    joinHubAp();
+    for (int i = 0; i < 24 && WiFi.status() != WL_CONNECTED; i++) delay(500);
+    Serial.printf("Range extender %s: %s\n", hostName.c_str(), WiFi.status() == WL_CONNECTED ? "on the main hub's network" : "main hub not found yet, still looking");
+  } else if (alwaysAp) {
     // Hub: hotspot first, studio Wi-Fi as an extra.
     WiFi.mode(WIFI_AP_STA);
     startAp();
@@ -233,7 +289,7 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
   }
   if (WiFi.status() == WL_CONNECTED) {
     // Not on the hub: with Bluetooth running, turning modem sleep off makes the ESP32 abort and reboot.
-    if (!hubMode) { WiFi.setSleep(false); WiFi.setAutoReconnect(true); }
+    if (!hubMode && !extMode) { WiFi.setSleep(false); WiFi.setAutoReconnect(true); }
     Serial.printf("On Wi-Fi: http://%s.local/  http://%s/\n", hostName.c_str(), WiFi.localIP().toString().c_str());
   }
   if (apMode) dns.start(53, "*", WiFi.softAPIP());
@@ -292,6 +348,7 @@ inline void loop() {
   static uint32_t last = 0;
   if (apMode) dns.processNextRequest();
   keepJoined();
+  keepOnHub();
   if (millis() - last > 1000) { last = millis(); ws.cleanupClients(); }
 }
 
