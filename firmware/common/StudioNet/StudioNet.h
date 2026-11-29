@@ -159,7 +159,9 @@ inline void keepJoined() {
     stopJoining(); joinBackoff = min<uint32_t>(joinBackoff * 2, 300000);
     Serial.printf("Couldn't join '%s'. Hotspot stays on; next try in %us\n", joinedSsid.c_str(), (unsigned)(joinBackoff / 1000));
   }
-  bool phoneOnHotspot = WiFi.softAPgetStationNum() > 0;
+  // Only hold off while a phone is in the middle of joining the hotspot. A phone already on it
+  // must not stop the hub getting back onto the van Wi-Fi (e.g. after an update or power cut).
+  bool phoneOnHotspot = hotspotBusy();
   int sc = WiFi.scanComplete();
   if (sc >= 0) {
     if (appScan) buildScanJson(sc);
