@@ -242,6 +242,7 @@ static String helloJson() {
   bool on = WiFi.status() == WL_CONNECTED;
   d["online"] = on;
   d["appass"] = apPass();
+  if (on) d["rssi"] = WiFi.RSSI();
   if (on) { d["wifi"] = WiFi.SSID(); d["ip"] = WiFi.localIP().toString(); }
   JsonArray a = d["nets"].to<JsonArray>();
   for (auto &n : nets) a.add(n.ssid);
@@ -773,10 +774,19 @@ static void runUpdate() {
   saveLights(); prefs.putUInt("seq", net.seq + 1); waitMs(300);
   WiFiClientSecure client; client.setInsecure(); client.setTimeout(30);
   httpUpdate.rebootOnUpdate(false);
+  // Progress for the app's Update button: app files are the first 30%, the hub itself the rest.
+  static int phaseBase = 0, phaseSpan = 30, lastPct = -1;
+  phaseBase = 0; phaseSpan = 30; lastPct = -1;
+  httpUpdate.onProgress([](int cur, int total) {
+    if (total <= 0) return;
+    int pct = phaseBase + (int)((int64_t)cur * phaseSpan / total);
+    if (pct >= lastPct + 4 || pct == 100) { lastPct = pct; ws.textAll("{\"t\":\"update\",\"pct\":" + String(min(pct, 99)) + "}"); }
+  });
   LittleFS.end();  // the app files are being replaced
   t_httpUpdate_return r = httpUpdate.updateSpiffs(client, String(OTA_BASE) + "littlefs.bin");
   if (r == HTTP_UPDATE_FAILED) { wsMsg("update", "Update failed (app files): " + httpUpdate.getLastErrorString(), true); return; }
   wsMsg("update", "App updated. Now the hub itself…");
+  phaseBase = 30; phaseSpan = 70;
   r = httpUpdate.update(client, String(OTA_BASE) + "firmware.bin");
   if (r == HTTP_UPDATE_OK) { wsMsg("update", "Done. The hub is restarting. Reopen the app in 20 seconds.", true); waitMs(800); ESP.restart(); }
   wsMsg("update", r == HTTP_UPDATE_NO_UPDATES ? "Already up to date." : "Update failed: " + httpUpdate.getLastErrorString(), true);
@@ -861,6 +871,8 @@ void loop() {
 
   if (saveDirty && (int32_t)(millis() - saveAt) > 0) { saveDirty = false; saveLights(); }
   if (scanReady) { scanReady = false; ws.textAll(scanJson); }
+  static uint32_t lastHello = 0;  // keeps the hub's Wi-Fi signal fresh in the app
+  if (millis() - lastHello > 15000) { lastHello = millis(); if (ws.count()) ws.textAll(helloJson()); }
   if (apRestartAt && (int32_t)(millis() - apRestartAt) > 0) { apRestartAt = 0; startAp(); Serial.println("Hotspot restarted with the new password"); }
   if (joining.length()) {
     if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == joining) { joining = ""; ws.textAll(helloJson()); }
