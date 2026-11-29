@@ -128,18 +128,18 @@ inline bool joinWifi(const String &ssid, const String &pass, int tries) {
 }
 inline bool hubMode = false;
 inline uint32_t lastJoinTry = 0, joinBackoff = 60000;
-inline bool joining = false;
+inline bool staJoining = false;
 // The hub's own hotspot (StudioLights) must never be disturbed. Every background Wi-Fi scan
-// or failed join makes the radio hop channels, and an iPhone joining at that moment reports
+// or failed join makes the radio hop channels, and an iPhone staJoining at that moment reports
 // "incorrect password". So: no background scans or joins while a phone is on the hotspot,
 // a join that fails is stopped after 12 s (no endless retrying), and retries back off.
-inline void stopJoining() { joining = false; WiFi.disconnect(false); }
-inline void startJoin(const Net &n) { lastJoinTry = millis(); joining = true; beginNet(n); }
+inline void stopJoining() { staJoining = false; WiFi.disconnect(false); }
+inline void startJoin(const Net &n) { lastJoinTry = millis(); staJoining = true; beginNet(n); }
 inline void keepJoined() {
   if (!hubMode) return;
   bool on = WiFi.status() == WL_CONNECTED;
-  if (joining && on) { joining = false; joinBackoff = 60000; Serial.printf("On Wi-Fi '%s' at %s\n", joinedSsid.c_str(), WiFi.localIP().toString().c_str()); }
-  if (joining && !on && millis() - lastJoinTry > 12000) {
+  if (staJoining && on) { staJoining = false; joinBackoff = 60000; Serial.printf("On Wi-Fi '%s' at %s\n", joinedSsid.c_str(), WiFi.localIP().toString().c_str()); }
+  if (staJoining && !on && millis() - lastJoinTry > 12000) {
     stopJoining(); joinBackoff = min<uint32_t>(joinBackoff * 2, 300000);
     Serial.printf("Couldn't join '%s'. Hotspot stays on; next try in %us\n", joinedSsid.c_str(), (unsigned)(joinBackoff / 1000));
   }
@@ -148,10 +148,10 @@ inline void keepJoined() {
   if (sc >= 0) {
     if (appScan) buildScanJson(sc);
     int k = pickNet(sc); WiFi.scanDelete();
-    if (k >= 0 && !on && !joining && !phoneOnHotspot) startJoin(nets[k]);
+    if (k >= 0 && !on && !staJoining && !phoneOnHotspot) startJoin(nets[k]);
     return;
   }
-  if (sc == WIFI_SCAN_RUNNING || nets.empty() || on || joining || phoneOnHotspot) return;
+  if (sc == WIFI_SCAN_RUNNING || nets.empty() || on || staJoining || phoneOnHotspot) return;
   if (millis() - lastJoinTry > joinBackoff) { lastJoinTry = millis(); WiFi.scanNetworks(true); }
 }
 // Join one saved network now (just added in the app).
@@ -239,7 +239,7 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
     ESP.restart();
   });
   if (alwaysAp) {
-    // Phones check for a captive portal when joining. Answer like the real internet does, so iOS and
+    // Phones check for a captive portal when staJoining. Answer like the real internet does, so iOS and
     // Android don't pop up the mini browser or drop the network for having "no internet".
     static const char *APPLE_OK = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>";
     for (const char *p : {"/hotspot-detect.html", "/library/test/success.html", "/success.html"})
