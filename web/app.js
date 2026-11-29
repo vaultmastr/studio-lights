@@ -116,17 +116,37 @@ class BleNeewerLight extends Light {
   forget() { this.wanted = false; try { this.device.gatt.disconnect(); } catch {} lights.delete(this.id); saveBle(); }
 }
 
-async function addBleLight() {
-  if (!navigator.bluetooth) return notice(noBleReason());
+async function addBleLight(showAll = false) {
+  notice(showAll ? 'Opening the Bluetooth picker (all devices)…' : 'Opening the Bluetooth picker…');
+  if (!navigator.bluetooth) return notice(noBleReason(), true);
+  let device;
   try {
-    const device = await navigator.bluetooth.requestDevice({
-      filters: [{ namePrefix: 'NEEWER' }, { namePrefix: 'NW' }, { namePrefix: 'SL' }, { services: [NEEWER.service] }],
-      optionalServices: [NEEWER.service],
-    });
+    device = await navigator.bluetooth.requestDevice(showAll
+      ? { acceptAllDevices: true, optionalServices: [NEEWER.service] }
+      : { filters: [{ namePrefix: 'NEEWER' }, { namePrefix: 'NW' }, { namePrefix: 'SL' }, { services: [NEEWER.service] }],
+          optionalServices: [NEEWER.service] });
+  } catch (e) {
+    // Ask after the fact: awaiting before requestDevice can use up the click that Chrome requires.
+    let off = false; try { off = navigator.bluetooth.getAvailability && !(await navigator.bluetooth.getAvailability()); } catch {}
+    if (off) return notice(BT_OFF, true);
+    return notice(bleErrorText(e), true, /cancel/i.test(e.message) && !showAll
+      ? { label: 'Light not in the list? Show every Bluetooth device', run: () => addBleLight(true) } : null);
+  }
+  try {
     const id = 'ble:' + device.id;
     const l = lights.get(id) || new BleNeewerLight(device, bleSaved[device.id]);
-    lights.set(id, l); render(l); saveBle(); l.connect();
-  } catch (e) { if (e.name !== 'NotFoundError') notice(e.message); }
+    lights.set(id, l); render(l); saveBle(); refreshEmpty(); hideNotice(); l.connect();
+  } catch (e) { notice('Could not add that light: ' + e.message, true); }
+}
+
+const BT_OFF = 'Bluetooth is off or Chrome is not allowed to use it. Turn Bluetooth on, and on a Mac allow Google Chrome in System Settings > Privacy & Security > Bluetooth, then quit and reopen Chrome.';
+function bleErrorText(e) {
+  const m = e && e.message || String(e);
+  if (/cancel/i.test(m)) return 'No light picked. Make sure the light is on, the Neewer app is closed on every phone (a light only takes one connection), then try again.';
+  if (/adapter|not available|unavailable|powered/i.test(m)) return BT_OFF;
+  if (/globally disabled|not allowed|permission|denied|blocked/i.test(m) || e.name === 'NotAllowedError' || e.name === 'SecurityError')
+    return 'Chrome blocked Bluetooth for this page. Click the icon left of the address bar > Site settings > Bluetooth > Allow, and check chrome://settings/content/bluetoothDevices. On a Mac also allow Chrome in System Settings > Privacy & Security > Bluetooth.';
+  return 'Bluetooth error: ' + m;
 }
 
 async function restoreBle() {
@@ -319,10 +339,16 @@ function renderHubs() {
   }
 }
 let noticeTimer;
-function notice(msg) {
+function notice(msg, sticky = false, action = null) {
   const n = $('#notice'); n.textContent = msg; n.hidden = false;
-  clearTimeout(noticeTimer); noticeTimer = setTimeout(() => (n.hidden = true), 12000);
+  if (action) {
+    const b = document.createElement('button'); b.textContent = action.label; b.className = 'noteBtn';
+    b.onclick = () => action.run(); n.append(document.createElement('br'), b);
+  }
+  if (sticky) n.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  clearTimeout(noticeTimer); noticeTimer = setTimeout(() => (n.hidden = true), sticky ? 60000 : 12000);
 }
+function hideNotice() { clearTimeout(noticeTimer); $('#notice').hidden = true; }
 
 // ---------- settings dialog ----------
 function openSettings(l) {
@@ -512,12 +538,13 @@ function openHubDialog() {
 }
 $('#openAdd').onclick = () => dlgAdd.showModal();
 $('#addBle').onclick = () => { dlgAdd.close(); addBleLight(); };
+$('#addBleAll').onclick = () => { dlgAdd.close(); addBleLight(true); };
 $('#addHub').onclick = () => { dlgAdd.close(); openHubDialog(); };
 $('#openRaw').onclick = () => { dlgAdd.close(); $('#dlgRaw').showModal(); };
 for (const b of document.querySelectorAll('[data-add]')) b.onclick = () => (b.dataset.add === 'ble' ? addBleLight() : openHubDialog());
 $('#demoBtn').onclick = () => { for (const l of [...lights.values()]) if (l instanceof DemoLight) { l.el.remove(); lights.delete(l.id); } startDemo(); };
 if (!navigator.bluetooth) {
-  for (const b of [$('#addBle'), $('[data-add=ble]'), $('#openRaw')]) b.disabled = true;
+  // Buttons stay clickable so a click always explains itself.
   $('#bleWhy').hidden = false; $('#bleWhy').textContent = noBleReason();
 }
 
@@ -525,7 +552,7 @@ if (!navigator.bluetooth) {
 const servedByHub = location.protocol === 'http:' && !/^(localhost|127\.|\[::1\])/.test(location.hostname);
 for (const a of store.get('sl.hubs', [])) addHub(a);
 if (servedByHub) addHub(location.host);
-restoreBle();
+restoreBle().catch((e) => console.warn('restore', e));
 refreshEmpty();
 // Embedded preview (no Bluetooth, nothing saved): show demo lights so there's something to try.
 if (window.top !== window && !navigator.bluetooth && !lights.size && !hubs.size) startDemo();
