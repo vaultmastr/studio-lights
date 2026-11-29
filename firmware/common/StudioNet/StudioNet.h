@@ -127,25 +127,38 @@ inline bool joinWifi(const String &ssid, const String &pass, int tries) {
   return WiFi.status() == WL_CONNECTED;
 }
 inline bool hubMode = false;
-inline uint32_t lastJoinTry = 0;
-// Hub: when not on a Wi-Fi, keep scanning and join the strongest saved network on air.
+inline uint32_t lastJoinTry = 0, joinBackoff = 60000;
+inline bool joining = false;
+// The hub's own hotspot (StudioLights) must never be disturbed. Every background Wi-Fi scan
+// or failed join makes the radio hop channels, and an iPhone joining at that moment reports
+// "incorrect password". So: no background scans or joins while a phone is on the hotspot,
+// a join that fails is stopped after 12 s (no endless retrying), and retries back off.
+inline void stopJoining() { joining = false; WiFi.disconnect(false); }
+inline void startJoin(const Net &n) { lastJoinTry = millis(); joining = true; beginNet(n); }
 inline void keepJoined() {
   if (!hubMode) return;
+  bool on = WiFi.status() == WL_CONNECTED;
+  if (joining && on) { joining = false; joinBackoff = 60000; Serial.printf("On Wi-Fi '%s' at %s\n", joinedSsid.c_str(), WiFi.localIP().toString().c_str()); }
+  if (joining && !on && millis() - lastJoinTry > 12000) {
+    stopJoining(); joinBackoff = min<uint32_t>(joinBackoff * 2, 300000);
+    Serial.printf("Couldn't join '%s'. Hotspot stays on; next try in %us\n", joinedSsid.c_str(), (unsigned)(joinBackoff / 1000));
+  }
+  bool phoneOnHotspot = WiFi.softAPgetStationNum() > 0;
   int sc = WiFi.scanComplete();
   if (sc >= 0) {
     if (appScan) buildScanJson(sc);
     int k = pickNet(sc); WiFi.scanDelete();
-    if (k >= 0 && WiFi.status() != WL_CONNECTED && millis() - lastJoinTry > 15000) { lastJoinTry = millis(); beginNet(nets[k]); }
+    if (k >= 0 && !on && !joining && !phoneOnHotspot) startJoin(nets[k]);
     return;
   }
-  if (sc == WIFI_SCAN_RUNNING || nets.empty() || WiFi.status() == WL_CONNECTED) return;
-  if (millis() - lastJoinTry > 20000) WiFi.scanNetworks(true);
+  if (sc == WIFI_SCAN_RUNNING || nets.empty() || on || joining || phoneOnHotspot) return;
+  if (millis() - lastJoinTry > joinBackoff) { lastJoinTry = millis(); WiFi.scanNetworks(true); }
 }
 // Join one saved network now (just added in the app).
 inline void joinNow(const String &ssid) {
-  for (auto &n : nets) if (n.ssid == ssid) { WiFi.disconnect(false); delay(50); lastJoinTry = millis(); beginNet(n); return; }
+  for (auto &n : nets) if (n.ssid == ssid) { WiFi.disconnect(false); delay(50); joinBackoff = 60000; startJoin(n); return; }
 }
-inline void reconnectNow() { lastJoinTry = 0; WiFi.disconnect(false); }
+inline void reconnectNow() { lastJoinTry = 0; joinBackoff = 0; stopJoining(); }
 
 inline void begin(const char *defaultHost, bool alwaysAp) {
   prefs.begin("studionet", false);
@@ -161,13 +174,15 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
     apMode = true;
     Serial.printf("Hotspot '%s' (password %s): http://192.168.4.1/\n", FIELD_SSID, apPass().length() ? apPass().c_str() : "none");
     hubMode = true;
+    WiFi.setAutoReconnect(false);  // never let the radio retry on its own: it knocks phones off the hotspot
     loadNets();
     if (!nets.empty()) {
       int found = WiFi.scanNetworks(false);
       int k = pickNet(found); WiFi.scanDelete();
       if (k >= 0) {
         beginNet(nets[k]);
-        for (int i = 0; i < 30 && WiFi.status() != WL_CONNECTED; i++) delay(500);
+        for (int i = 0; i < 24 && WiFi.status() != WL_CONNECTED; i++) delay(500);
+        if (WiFi.status() != WL_CONNECTED) { Serial.println("Saved Wi-Fi didn't answer. Hotspot stays on."); WiFi.disconnect(false); }
       }
       lastJoinTry = millis();
     }
@@ -191,8 +206,8 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
     }
   }
   if (WiFi.status() == WL_CONNECTED) {
-    WiFi.setSleep(false);  // lower latency; also needed for stable BLE+Wi-Fi coexistence on the hub
-    WiFi.setAutoReconnect(true);
+    // Not on the hub: with Bluetooth running, turning modem sleep off makes the ESP32 abort and reboot.
+    if (!hubMode) { WiFi.setSleep(false); WiFi.setAutoReconnect(true); }
     Serial.printf("On Wi-Fi: http://%s.local/  http://%s/\n", hostName.c_str(), WiFi.localIP().toString().c_str());
   }
   if (apMode) dns.start(53, "*", WiFi.softAPIP());
