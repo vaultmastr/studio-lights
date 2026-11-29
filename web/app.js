@@ -2,7 +2,7 @@
 //   1. Direct: Web Bluetooth from Chrome/Edge (desktop, Android). No extra hardware.
 //   2. Hub: WebSocket to an ESP32 hub (holds the BLE links) or an RC60B Wi-Fi node.
 import { NEEWER, neewer, guessNeewer, MODEL_PRESETS, PROFILES, toHex, fromHex } from './protocols.js';
-import { SMALLRIG, MeshNet, SmallRigLink, lq } from './smallrig.js';
+import { SMALLRIG, MeshNet, SmallRigLink, lq, within } from './smallrig.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const store = {
@@ -70,13 +70,13 @@ class BleNeewerLight extends Light {
   async connect() {
     this.wanted = true; this.setStatus('wait');
     try {
-      const server = await this.device.gatt.connect();
-      const svc = await server.getPrimaryService(NEEWER.service);
-      this.ctl = await svc.getCharacteristic(NEEWER.control);
+      const server = await within(15000, this.device.gatt.connect(), 'Connecting');
+      const svc = await within(8000, server.getPrimaryService(NEEWER.service), 'Reading the light');
+      this.ctl = await within(8000, svc.getCharacteristic(NEEWER.control), 'Reading the light');
       this.setStatus('ok');
       this.push({ on: this.state.on, mode: this.state.mode }); // resend full state
     } catch (e) {
-      this.ctl = null;
+      this.ctl = null; try { this.device.gatt.disconnect(); } catch {}
       this.setStatus('off', 'Could not connect: ' + e.message);
     }
   }
@@ -140,16 +140,23 @@ class SmallRigLight extends Light {
   }
   get subtitle() { return `SmallRig · Bluetooth${this.device.name ? ' · ' + this.device.name : ''}`; }
   async connect() {
-    this.wanted = true; this.link = null; this.setStatus('wait', 'Connecting…');
-    const link = new SmallRigLink(this.device, mesh(), (msg) => this.setStatus('wait', msg));
+    this.wanted = true; this.link = null; this.needsRepick = false; this.setStatus('wait', 'Connecting…');
+    const link = new SmallRigLink(this.device, mesh(), (msg, frac) => { this.progress = /Pairing/.test(msg) ? frac : null; this.setStatus('wait', msg); });
     try {
       await link.connect();
-      this.link = link; this.setStatus('ok');
+      this.link = link; this.progress = null; this.pairFails = 0; this.setStatus('ok');
       this.push({ on: this.state.on });
     } catch (e) {
-      this.link = null; this.setStatus('off', e.message);
-      // Pairing problems need the person, not a retry loop.
-      this.fatal = /SmallGoGo|not a SmallRig|refused|control model|check failed/i.test(e.message);
+      const pairing = this.progress != null;
+      this.link = null; this.progress = null;
+      try { this.device.gatt.disconnect(); } catch {}
+      // The light came back under a new Bluetooth identity: one more pick finishes the pairing.
+      if (e.repick) { this.needsRepick = true; this.fatal = true; return this.setStatus('off', e.message); }
+      if (pairing) this.pairFails = (this.pairFails || 0) + 1;
+      // Pairing problems need the person, not an endless loop of "Pairing…".
+      this.fatal = /SmallGoGo|not a SmallRig|refused|control model|check failed/i.test(e.message) || this.pairFails >= 2;
+      this.setStatus('off', this.pairFails >= 2 && !/SmallGoGo|refused/.test(e.message)
+        ? `Pairing didn't finish twice (${e.message.replace(/\.$/, '')}). Hold the light's reset, or delete it in SmallGoGo, then tap Pair again.` : e.message);
     }
   }
   isUp() { return !!this.link; }
@@ -196,14 +203,15 @@ function keepConnected(Cls) {
     if (this.connecting) return;
     this.connecting = true; this.wanted = true; clearTimeout(this.retryT);
     try { await connectOnce.call(this); } finally { this.connecting = false; }
-    if (this.isUp()) this.tries = 0;
+    render(this);
+    if (this.isUp()) { this.tries = 0; this.retrying = false; this.why = ''; }
     else if (this.wanted && !this.fatal) this.retryLater();
   };
   p.retryLater = function () {
     this.tries = (this.tries || 0) + 1;
     const wait = Math.min(20000, 1000 * 2 ** Math.min(this.tries, 5));
-    const why = this.error && !/retrying/i.test(this.error) ? ` (${this.error.replace(/^Could not connect: /, '')})` : '';
-    this.setStatus('wait', `Light not reachable, retrying by itself${why}`);
+    this.retrying = true; this.why = this.error && !/trying again/i.test(this.error) ? this.error.replace(/^Could not connect: /, '') : this.why;
+    this.setStatus('off', 'Light is off or out of range. Trying again by itself.');
     clearTimeout(this.retryT);
     this.retryT = setTimeout(() => this.wanted && !this.isUp() && this.connect(), wait);
     this.watchAds();
@@ -276,8 +284,13 @@ async function addBleLight(showAll = false, kind = 'neewer') {
   try {
     const isSr = sr || /smallrig|^RC[ -]?\d/i.test(device.name || '');
     const id = (isSr ? 'sr:' : 'ble:') + device.id;
-    const l = lights.get(id) || (isSr ? new SmallRigLight(device, srSaved[device.id]) : new BleNeewerLight(device, bleSaved[device.id]));
-    lights.set(id, l); render(l); isSr ? saveSr() : saveBle(); refreshEmpty(); hideNotice(); l.connect();
+    let saved = isSr ? srSaved[device.id] : bleSaved[device.id];
+    // Finishing a pairing whose light came back under a new Bluetooth identity: this replaces that card.
+    const half = isSr && !lights.has(id) && [...lights.values()].find((x) => x.needsRepick);
+    if (half) { saved = { name: half.name, state: half.state }; if (selected === half) selected = null; half.forget(); half.el?.remove(); }
+    const l = lights.get(id) || (isSr ? new SmallRigLight(device, saved) : new BleNeewerLight(device, saved));
+    lights.set(id, l); render(l); isSr ? saveSr() : saveBle(); refreshEmpty(); hideNotice(); l.tries = 0; l.fatal = false; l.connect();
+    if (!selected) select(l, false);
   } catch (e) { notice('Could not add that light: ' + e.message, true); }
 }
 
@@ -295,7 +308,7 @@ async function pickDevice(opts) {
 const BT_OFF = 'Bluetooth is off or Chrome is not allowed to use it. Turn Bluetooth on, and on a Mac allow Google Chrome in System Settings > Privacy & Security > Bluetooth, then quit and reopen Chrome.';
 function bleErrorText(e) {
   const m = e && e.message || String(e);
-  if (/cancel/i.test(m)) return 'No light picked. Make sure the light is on, the Neewer and SmallGoGo apps are closed on every phone (a light only takes one connection), then try again.';
+  if (/cancel/i.test(m)) return 'No light picked. A light talks to one device at a time and hides from the others, so close this app on your other phone or laptop and close the Neewer and SmallGoGo apps, then try again.' + (/iPhone|iPad/.test(navigator.userAgent) ? ' Empty list? Settings > Privacy & Security > Bluetooth > turn Bluefy on.' : '');
   if (/adapter|not available|unavailable|powered/i.test(m)) return BT_OFF;
   if (/globally disabled|not allowed|permission|denied|blocked/i.test(m) || e.name === 'NotAllowedError' || e.name === 'SecurityError')
     return 'Chrome blocked Bluetooth for this page. Click the icon left of the address bar > Site settings > Bluetooth > Allow, and check chrome://settings/content/bluetoothDevices. On a Mac also allow Chrome in System Settings > Privacy & Security > Bluetooth.';
@@ -303,8 +316,10 @@ function bleErrorText(e) {
 }
 
 // Brave and some Chrome builds forget Bluetooth permission when the page reloads unless this flag is on.
+// Chrome and Brave keep that permission only with these switched on (still off by default in 2026).
 const isBrave = !!navigator.brave;
-const FLAG_URL = `${isBrave ? 'brave' : 'chrome'}://flags/#enable-web-bluetooth-new-permissions-backend`;
+const FLAG = (f) => `${isBrave ? 'brave' : 'chrome'}://flags/#${f}`;
+let flagsNeeded = [];
 async function restoreBle() {
   // A saved light the browser can't hand back silently gets a card with a one-tap Reconnect
   // (it reopens the picker). Chrome and Brave hand them back when getDevices() is available.
@@ -317,6 +332,11 @@ async function restoreBle() {
   };
   let devices = [];
   try { devices = navigator.bluetooth?.getDevices ? await navigator.bluetooth.getDevices() : []; } catch {}
+  const savedN = Object.keys(bleSaved).length + Object.keys(srSaved).length;
+  if (navigator.bluetooth && savedN && !/iPhone|iPad|iPod/.test(navigator.userAgent)) {
+    if (!navigator.bluetooth.getDevices) flagsNeeded.push(FLAG('enable-experimental-web-platform-features'));
+    if (!devices.length || !navigator.bluetooth.getDevices) flagsNeeded.push(FLAG('enable-web-bluetooth-new-permissions-backend'));
+  }
   const seen = new Set();
   for (const d of devices) {
     if (srSaved[d.id]) { seen.add(d.id); const l = new SmallRigLight(d, srSaved[d.id]); lights.set(l.id, l); render(l); l.connect(); continue; }
@@ -338,11 +358,11 @@ function updateRepick() {
   const left = forgotten(), bar = $('#repick');
   bar.hidden = !left.length;
   if (!left.length) return;
-  $('#repickMsg').textContent = left.length === 1
-    ? `The browser forgot ${left[0].name} when the page reloaded.`
-    : `The browser forgot ${left.length} lights when the page reloaded.`;
-  $('#repickBtn').textContent = left.length === 1 ? `Reconnect ${left[0].name}` : `Reconnect lights (${left.length} left)`;
-  $('#repickFlag').textContent = FLAG_URL;
+  $('#repickT').textContent = left.length === 1 ? `Your browser forgot ${left[0].name}` : `Your browser forgot ${left.length} lights`;
+  $('#repickBtn').textContent = left.length === 1 ? `Reconnect ${left[0].name}` : `Reconnect lights (${left.length})`;
+  const fl = $('#repickFlags'); fl.innerHTML = '';
+  for (const f of flagsNeeded) { const b = document.createElement('b'); b.textContent = f; fl.append(b); }
+  $('#repickFix').hidden = !flagsNeeded.length;
 }
 async function repickNext() {
   const left = forgotten(); if (!left.length) return updateRepick();
@@ -442,8 +462,44 @@ function addHub(addr) {
 }
 
 // ---------- rendering ----------
+// Phone: a list of compact cards; tap one for its full controls. Laptop: list and controls side by side.
 const CCT_PRESETS = [2700, 3200, 4300, 5600, 6500];
-const COLOUR_PRESETS = [[0, 100, 'Red'], [25, 100, 'Orange'], [45, 90, 'Amber'], [120, 100, 'Green'], [180, 100, 'Cyan'], [225, 100, 'Blue'], [275, 100, 'Purple'], [310, 100, 'Magenta'], [340, 60, 'Pink']];
+const COLOUR_PRESETS = [[0, 100, 'Red'], [30, 100, 'Orange'], [50, 100, 'Yellow'], [130, 100, 'Green'], [190, 100, 'Cyan'], [225, 100, 'Blue']];
+const HUE_NAMES = [[15, 'Red'], [40, 'Orange'], [65, 'Yellow'], [160, 'Green'], [200, 'Cyan'], [255, 'Blue'], [290, 'Purple'], [335, 'Magenta'], [361, 'Red']];
+const colourName = (h, sat) => (sat < 25 ? 'White' : HUE_NAMES.find(([lim]) => h < lim)[1]);
+const isDirect = (l) => l instanceof BleNeewerLight || l instanceof SmallRigLight;
+let selected = null;
+const wide = matchMedia('(min-width: 980px)');
+
+function rgbOf(s) {
+  if (s.mode === 'hsi') {
+    const h = s.hue / 60, c = s.sat / 100, x = c * (1 - Math.abs((h % 2) - 1));
+    const [r, g, b] = h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] : h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x];
+    return [r, g, b].map((v) => Math.round(255 * (v + 1 - c)));
+  }
+  return kelvinToRgb(s.cct);
+}
+const lum = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+// What a light's card says about itself: one line under the name, and a box when something needs saying.
+function stateOf(l) {
+  const s = l.state;
+  if (l.needsPick) return { dot: 'x', line: 'Browser forgot it', box: null };
+  if (l.needsRepick) return { dot: 'w', line: 'Almost paired', box: { kind: 'w', text: l.error, act: 'Pick it again', run: () => addBleLight(false, 'smallrig') } };
+  if (l.status === 'ok') {
+    const line = !s.on ? 'Off' : `${s.mode === 'hsi' && l.caps.rgb ? colourName(s.hue, s.sat) : clampK(l, s.cct) + 'K'} · ${s.bri}%`;
+    return { dot: 'ok', line, box: l.error ? { kind: 'w', text: l.error } : null };
+  }
+  if (l.status === 'wait') {
+    if (l.progress != null) return { dot: 'w', line: l.error || 'Pairing…', box: null, prog: l.progress };
+    return { dot: 'w', line: l.error || 'Connecting…', box: { kind: 'w', spin: true, text: /Reconnect/.test(l.error) ? 'Light dropped out. Coming back by itself.' : (l.error || 'Connecting…') } };
+  }
+  if (l.retrying) return { dot: 'x', line: 'Not reachable', box: { kind: 'e', text: l.error + (l.why ? ` (${l.why})` : ''), act: 'Try now', run: () => retryNow(l) } };
+  if (l.fatal && l instanceof SmallRigLight) return { dot: 'e', line: 'Not paired', box: { kind: 'e', text: l.error, act: 'Pair again', run: () => retryNow(l) } };
+  return { dot: 'x', line: l.parked ? 'Paused' : 'Not connected', box: l.error ? { kind: 'e', text: l.error, act: isDirect(l) && !l.parked ? 'Try now' : null, run: () => retryNow(l) } : null };
+}
+function retryNow(l) { l.tries = 0; l.fatal = false; l.pairFails = 0; l.connect(); }
+const clampK = (l, k) => Math.max(l.caps.cctMin, Math.min(l.caps.cctMax, k));
 
 function render(l) {
   if (!l.el) {
@@ -451,81 +507,131 @@ function render(l) {
     bindCard(l);
     $('#lights').append(l.el);
   }
-  const el = l.el, s = l.state, c = l.caps;
-  $('.name', el).textContent = l.name;
-  $('.subt', el).textContent = l.subtitle;
-  $('.dot', el).className = 'dot ' + (l.status === 'ok' ? 'ok' : l.status === 'wait' ? 'wait' : '');
-  const col = swatchColor(s);
-  const glow = $('.glow', el);
-  glow.style.background = col;
-  glow.style.boxShadow = s.on ? `0 0 ${8 + s.bri * 0.28}px ${2 + s.bri * 0.08}px ${col}` : 'none';
+  const el = l.el, s = l.state, st = stateOf(l), rgb = rgbOf(s);
+  $('.nm', el).textContent = l.name;
+  $('.st', el).textContent = st.line;
+  $('.dot', el).className = 'dot ' + st.dot;
+  const sw = $('.sw', el);
+  sw.style.background = s.on ? `rgb(${rgb})` : '#2a2b2e';
+  sw.style.boxShadow = s.on && l.status === 'ok' ? `0 0 ${10 + s.bri * 0.25}px rgb(${rgb} / .55), inset 0 0 0 2px #ffffff22` : 'inset 0 0 0 2px #ffffff22';
   $('.power', el).checked = !!s.on;
-  el.classList.toggle('off', !s.on);
-  const mode = c.rgb ? s.mode : 'cct';
-  $('.seg', el).hidden = !c.rgb;
-  for (const b of el.querySelectorAll('.seg button')) b.classList.toggle('on', b.dataset.mode === mode);
-  for (const x of el.querySelectorAll('.m-cct')) x.hidden = mode !== 'cct';
-  for (const x of el.querySelectorAll('.m-hsi')) x.hidden = mode !== 'hsi';
-  if (!c.gm) $('.m-gm', el).hidden = true;
-  const cct = $('input.cct', el); cct.min = c.cctMin; cct.max = c.cctMax;
-  const key = `${c.cctMin}-${c.cctMax}`;
-  if (el.dataset.chips !== key) {
-    el.dataset.chips = key;
-    $('.cctChips', el).innerHTML = CCT_PRESETS.filter((k) => k >= c.cctMin && k <= c.cctMax)
-      .map((k) => `<button data-cct="${k}" class="num">${k}K</button>`).join('');
-  }
-  for (const b of el.querySelectorAll('.cctChips button')) b.classList.toggle('on', +b.dataset.cct === s.cct);
-  for (const b of el.querySelectorAll('.colChips button')) b.classList.toggle('on', +b.dataset.hue === s.hue && +b.dataset.sat === s.sat);
-  if (!l.dragging) {
-    $('input.bri', el).value = s.bri; cct.value = s.cct; $('input.gm', el).value = s.gm;
-    $('input.hue', el).value = s.hue; $('input.sat', el).value = s.sat;
-  }
-  $('input.sat', el).style.setProperty('--hc', `hsl(${s.hue} 100% 50%)`);
-  $('.briV', el).textContent = s.bri + '%';
-  $('.cctV', el).textContent = Math.max(c.cctMin, Math.min(c.cctMax, s.cct)) + 'K';
-  $('.gmV', el).textContent = (s.gm > 0 ? '+' : '') + s.gm;
-  $('.hueV', el).textContent = s.hue + '°';
-  $('.satV', el).textContent = s.sat + '%';
-  $('.err', el).textContent = l.error || '';
-  $('.reconnectBtn', el).hidden = !(l.needsPick || ((l instanceof BleNeewerLight || l instanceof SmallRigLight) && l.status !== 'ok' && !l.connecting));
+  el.classList.toggle('off', !s.on || l.status !== 'ok');
+  el.classList.toggle('sel', l === selected);
+  const bar = $('.briBar', el);
+  if (!l.dragging) bar.value = s.bri;
+  bar.style.setProperty('--p', s.bri + '%');
+  $('.barV', el).textContent = s.bri + '%';
+  bar.disabled = $('.power', el).disabled = !l.editable;
+  paintBox($('.state', el), st.box);
+  const pg = $('.prog', el); pg.hidden = st.prog == null; if (st.prog != null) pg.firstElementChild.style.width = Math.round(st.prog * 100) + '%';
+  if (l === selected) renderDetail();
   refreshEmpty();
+}
+function paintBox(box, b) {
+  box.hidden = !b; if (!b) return;
+  box.className = 'state ' + b.kind;
+  box.querySelector('.spin').hidden = !b.spin;
+  box.querySelector('.stT').textContent = b.text || '';
+  const a = box.querySelector('.a'); a.hidden = !b.act; a.textContent = b.act || ''; a.onclick = (e) => { e.stopPropagation(); b.run(); };
 }
 function bindCard(l) {
   const el = l.el;
   $('.power', el).onchange = (e) => l.set({ on: e.target.checked });
-  for (const b of el.querySelectorAll('.seg button')) b.onclick = () => l.set({ mode: b.dataset.mode });
-  for (const key of ['bri', 'cct', 'gm', 'hue', 'sat']) {
-    const input = $('input.' + key, el);
-    input.addEventListener('pointerdown', () => (l.dragging = true));
-    input.addEventListener('pointerup', () => (l.dragging = false));
-    input.addEventListener('input', () => {
-      const patch = { [key]: +input.value };
-      if (key === 'bri' && !l.state.on) patch.on = true;
-      l.set(patch);
-    });
-    input.addEventListener('change', () => (l.dragging = false));
-  }
-  for (const b of el.querySelectorAll('[data-step]')) b.onclick = () => {
-    const [k, d] = b.dataset.step.split(':');
-    const lo = k === 'bri' ? 0 : l.caps.cctMin, hi = k === 'bri' ? 100 : l.caps.cctMax;
-    l.set({ [k]: Math.max(lo, Math.min(hi, l.state[k] + +d)), ...(k === 'bri' ? { on: true } : {}) });
-  };
-  $('.colChips', el).innerHTML = COLOUR_PRESETS.map(([h, sat, n]) =>
-    `<button class="sw" data-hue="${h}" data-sat="${sat}" title="${n}" aria-label="${n}" style="background:hsl(${h} ${sat}% ${100 - sat / 2}%)"></button>`).join('');
-  el.addEventListener('click', (e) => {
-    const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.cct) l.set({ cct: +b.dataset.cct, mode: 'cct' });
-    if (b.dataset.hue) l.set({ hue: +b.dataset.hue, sat: +b.dataset.sat, mode: 'hsi' });
-  });
-  $('.gear', el).onclick = () => openSettings(l);
-  $('.reconnectBtn', el).onclick = () => {
-    if (l instanceof BleNeewerLight || l instanceof SmallRigLight) { l.tries = 0; l.fatal = false; return l.connect(); }
-    repickNext(); // pick again
-  };
+  const bar = $('.briBar', el);
+  bar.addEventListener('pointerdown', () => (l.dragging = true));
+  bar.addEventListener('input', () => l.set({ bri: +bar.value, ...(l.state.on ? {} : { on: true }) }));
+  bar.addEventListener('change', () => { l.dragging = false; render(l); });
+  el.addEventListener('click', (e) => { if (!e.target.closest('input,label,button')) select(l, true); });
 }
+
+// ---------- one light, full controls ----------
+const D = (id) => document.getElementById(id);
+function select(l, open) {
+  const prev = selected; selected = l;
+  prev?.el?.classList.remove('sel'); l?.el?.classList.add('sel');
+  renderDetail();
+  if (open && !wide.matches) {
+    if (!document.body.classList.contains('detailOpen')) history.pushState({ detail: 1 }, '');
+    document.body.classList.add('detailOpen'); scrollTo(0, 0);
+  }
+}
+function closeDetail() { document.body.classList.remove('detailOpen'); }
+addEventListener('popstate', closeDetail);
+D('dBack').onclick = () => (history.state?.detail ? history.back() : closeDetail());
+wide.addEventListener('change', () => { if (wide.matches) closeDetail(); renderDetail(); });
+
+function renderDetail() {
+  if (selected && !lights.has(selected.id)) selected = null;
+  if (!selected && wide.matches) selected = lights.values().next().value || null;
+  const l = selected, pane = D('detail');
+  pane.classList.toggle('none', !l);
+  if (!l) { if (document.body.classList.contains('detailOpen')) closeDetail(); return; }
+  const s = l.state, c = l.caps, st = stateOf(l), rgb = rgbOf(s);
+  const mode = c.rgb ? s.mode : 'cct';
+  const g = D('dGlow');
+  g.style.background = s.on ? `radial-gradient(120% 140% at 30% 0%, #ffffff66, #ffffff00 70%), rgb(${rgb})` : '#202124';
+  g.classList.toggle('dark', !s.on || lum(rgb) < 150);
+  D('dName').textContent = l.name;
+  D('dBig').textContent = s.on ? s.bri + '%' : 'Off';
+  D('dSm').innerHTML = mode === 'hsi' ? `Hue ${s.hue}°<br>Sat ${s.sat}%` : `${clampK(l, s.cct)}K${c.gm ? `<br>G/M ${s.gm > 0 ? '+' : ''}${s.gm}` : ''}`;
+  D('dPower').checked = !!s.on; D('dPower').disabled = !l.editable;
+  paintBox(D('dState'), st.box || (st.prog != null ? { kind: 'w', spin: true, text: l.error } : null));
+  D('dSeg').hidden = !c.rgb;
+  for (const b of D('dSeg').children) b.classList.toggle('on', b.dataset.mode === mode);
+  for (const x of document.querySelectorAll('#detail .m-cct')) x.hidden = mode !== 'cct';
+  for (const x of document.querySelectorAll('#detail .m-hsi')) x.hidden = mode !== 'hsi';
+  D('dGmBox').hidden = mode !== 'cct' || !c.gm;
+  const cct = D('dCct'); cct.min = c.cctMin; cct.max = c.cctMax;
+  const key = `${c.cctMin}-${c.cctMax}`;
+  if (D('dChips').dataset.k !== key) {
+    D('dChips').dataset.k = key;
+    D('dChips').innerHTML = CCT_PRESETS.filter((k) => k >= c.cctMin && k <= c.cctMax).map((k) => `<button class="chip" data-cct="${k}">${k}</button>`).join('');
+  }
+  for (const b of D('dChips').children) b.classList.toggle('on', +b.dataset.cct === s.cct);
+  for (const b of D('dDots').children) b.classList.toggle('on', +b.dataset.hue === s.hue && +b.dataset.sat === s.sat);
+  if (!l.dragging) { D('dBri').value = s.bri; cct.value = s.cct; D('dGm').value = s.gm; D('dHue').value = s.hue; D('dSat').value = s.sat; }
+  D('dBri').style.setProperty('--to', s.on ? `rgb(${rgb})` : '#fff5e6');
+  D('dSat').style.setProperty('--hc', `hsl(${s.hue} 100% 50%)`);
+  D('dBriV').textContent = s.bri + '%';
+  D('dCctV').textContent = clampK(l, s.cct) + 'K';
+  D('dGmV').textContent = (s.gm > 0 ? '+' : '') + s.gm;
+  D('dHueV').textContent = s.hue + '°';
+  D('dSatV').textContent = s.sat + '%';
+  for (const x of document.querySelectorAll('#detail input[type=range], #detail .steps button, #detail .chips button, #detail .dots button, #dSeg button')) x.disabled = !l.editable;
+}
+D('dPower').onchange = (e) => selected?.set({ on: e.target.checked });
+for (const b of D('dSeg').children) b.onclick = () => selected?.set({ mode: b.dataset.mode });
+for (const key of ['Bri', 'Cct', 'Gm', 'Hue', 'Sat']) {
+  const input = D('d' + key), k = key.toLowerCase();
+  input.addEventListener('pointerdown', () => selected && (selected.dragging = true));
+  input.addEventListener('input', () => {
+    const l = selected; if (!l) return;
+    const patch = { [k]: +input.value };
+    if (!l.state.on) patch.on = true;
+    if (k === 'cct' || k === 'gm') patch.mode = 'cct';
+    if (k === 'hue' || k === 'sat') patch.mode = 'hsi';
+    l.set(patch);
+  });
+  input.addEventListener('change', () => { if (selected) { selected.dragging = false; render(selected); } });
+}
+for (const b of document.querySelectorAll('#detail [data-step]')) b.onclick = () => {
+  const l = selected; if (!l) return;
+  l.set({ bri: Math.max(0, Math.min(100, l.state.bri + +b.dataset.step)), on: true });
+};
+D('dDots').innerHTML = COLOUR_PRESETS.map(([h, sat, n]) => `<button data-hue="${h}" data-sat="${sat}" aria-label="${n}" style="background:hsl(${h} ${sat}% 50%)"></button>`).join('');
+D('detail').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); const l = selected; if (!b || !l) return;
+  if (b.dataset.cct) l.set({ cct: +b.dataset.cct, mode: 'cct', on: true });
+  if (b.dataset.hue) l.set({ hue: +b.dataset.hue, sat: +b.dataset.sat, mode: 'hsi', on: true });
+});
+D('dGear').onclick = () => selected && openSettings(selected);
+
 function refreshEmpty() {
   const n = lights.size;
   $('#empty').hidden = n > 0; $('#master').hidden = n < 2;
+  document.body.classList.toggle('noLights', !n);
+  const all = [...lights.values()], on = all.filter((l) => l.state.on && l.status === 'ok').length, up = all.filter((l) => l.status === 'ok').length;
+  $('#mSub').textContent = `${on} on · ${up} of ${n} connected`;
   updateRepick();
 }
 function renderHubs() {
@@ -533,23 +639,23 @@ function renderHubs() {
   bar.innerHTML = '';
   for (const h of hubs.values()) {
     const b = document.createElement('button');
-    b.className = 'pill'; b.style.padding = '4px 10px';
-    b.innerHTML = `<span class="dot ${h.ok ? 'ok' : ''}"></span>`; b.append(h.name);
+    b.className = 'pill';
+    b.innerHTML = `<span class="dot ${h.ok ? 'ok' : 'x'}"></span>`; b.append(h.name);
     b.onclick = () => openHubs();
     bar.append(b);
   }
 }
 let noticeTimer;
 function notice(msg, sticky = false, action = null) {
-  const n = $('#notice'); n.textContent = msg; n.hidden = false;
-  if (action) {
-    const b = document.createElement('button'); b.textContent = action.label; b.className = 'noteBtn';
-    b.onclick = () => action.run(); n.append(document.createElement('br'), b);
-  }
+  const n = $('#notice'); n.hidden = false;
+  $('#noticeT').textContent = msg;
+  const b = $('#noticeBtn'); b.hidden = !action;
+  if (action) { b.textContent = action.label; b.onclick = () => { hideNotice(); action.run(); }; }
   if (sticky) n.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   clearTimeout(noticeTimer); noticeTimer = setTimeout(() => (n.hidden = true), sticky ? 60000 : 12000);
 }
 function hideNotice() { clearTimeout(noticeTimer); $('#notice').hidden = true; }
+$('#noticeX').onclick = hideNotice;
 
 // ---------- settings dialog ----------
 function openSettings(l) {
@@ -558,7 +664,8 @@ function openSettings(l) {
   f.name.value = l.name;
   $('#neewerFields').hidden = !neewerLike;
   const cfg = l.cfg || {};
-  $('#dlgInfo').textContent = l instanceof BleNeewerLight ? `Bluetooth name: ${l.device.name || '?'}` : l instanceof HubLight ? `On hub ${l.hub.name}${l.mac ? ' · MAC ' + l.mac : ''}` : '';
+  const conn = l.status === 'ok' ? 'connected' : 'not connected';
+  $('#dlgInfo').textContent = isDirect(l) ? `Bluetooth name ${l.device.name || '(none)'} · ${conn}` : l instanceof HubLight ? `On hub ${l.hub.name}${l.mac ? ' · MAC ' + l.mac : ''} · ${conn}` : '';
   if (neewerLike) {
     f.profile.value = cfg.profile || 'classic'; f.mac.value = cfg.mac || l.mac || '';
     f.cctMin.value = cfg.cctMin; f.cctMax.value = cfg.cctMax; f.rgb.checked = !!cfg.rgb; f.gm.checked = !!cfg.gm;
@@ -572,7 +679,11 @@ function openSettings(l) {
     $('#btnFind').onclick = () => findProtocol(l, f);
   }
   dlg.onclose = () => {
-    if (dlg.returnValue === 'forget') { l.forget(); l.el?.remove(); lights.delete(l.id); refreshEmpty(); return; }
+    if (dlg.returnValue === 'forget') {
+      l.forget(); l.el?.remove(); lights.delete(l.id);
+      if (selected === l) { selected = null; if (history.state?.detail) history.back(); else closeDetail(); }
+      renderDetail(); refreshEmpty(); return;
+    }
     if (dlg.returnValue !== 'save') return;
     l.name = f.name.value.trim() || l.name;
     const next = neewerLike ? {
@@ -629,23 +740,17 @@ function openHubs() {
 }
 
 // ---------- master controls ----------
-function forAll(patch) { for (const l of lights.values()) if (!l.needsPick) l.set(typeof patch === 'function' ? patch(l) : patch); }
+function forAll(patch) { for (const l of lights.values()) if (l.editable) l.set(typeof patch === 'function' ? patch(l) : patch); }
 $('#allOn').onclick = () => forAll({ on: true });
 $('#allOff').onclick = () => forAll({ on: false });
+function masterBri(v) { const m = $('#mBri'); m.value = v; m.style.setProperty('--p', v + '%'); $('#mBriV').textContent = v + '%'; forAll({ bri: v, on: true }); }
 $('#mBri').oninput = (e) => masterBri(+e.target.value);
-function masterCct(k) {
-  $('#mCct').value = k; $('#mCctV').textContent = k + 'K';
-  for (const b of document.querySelectorAll('#mChips button')) b.classList.toggle('on', +b.dataset.k === k);
-  forAll((l) => ({ cct: Math.max(l.caps.cctMin, Math.min(l.caps.cctMax, k)), mode: 'cct' }));
-}
-function masterBri(v) { $('#mBri').value = v; $('#mBriV').textContent = v + '%'; forAll({ bri: v, on: true }); }
-$('#mCct').oninput = (e) => masterCct(+e.target.value);
-$('#mChips').innerHTML = CCT_PRESETS.map((k) => `<button class="num" data-k="${k}">${k}K</button>`).join('');
-$('#mChips').onclick = (e) => { const b = e.target.closest('button'); if (b) masterCct(+b.dataset.k); };
-for (const b of document.querySelectorAll('[data-mstep]')) b.onclick = () => {
-  const [k, d] = b.dataset.mstep.split(':');
-  if (k === 'bri') masterBri(Math.max(0, Math.min(100, +$('#mBri').value + +d)));
-  else masterCct(Math.max(2500, Math.min(10000, +$('#mCct').value + +d)));
+$('#mBri').style.setProperty('--p', '50%');
+$('#mChips').innerHTML = CCT_PRESETS.map((k) => `<button class="chip" data-k="${k}">${k}</button>`).join('');
+$('#mChips').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b) return; const k = +b.dataset.k;
+  for (const x of $('#mChips').children) x.classList.toggle('on', x === b);
+  forAll((l) => ({ cct: clampK(l, k), mode: 'cct' }));
 };
 
 // ---------- raw BLE explorer ----------
@@ -721,13 +826,14 @@ class DemoLight extends Light {
 function startDemo() {
   const tl = { rgb: true, gm: false, cctMin: 2500, cctMax: 8500 };
   [
-    new DemoLight('demo1', 'TL90C key', 'Demo · TL90C', { rgb: true, gm: true, cctMin: 2500, cctMax: 10000 }, { bri: 70, cct: 5600 }),
-    new DemoLight('demo2', 'TL90C fill', 'Demo · TL90C', { rgb: true, gm: true, cctMin: 2500, cctMax: 10000 }, { bri: 35, cct: 5600 }),
-    new DemoLight('demo3', 'TL21C hair', 'Demo · TL21C', tl, { mode: 'hsi', bri: 60, hue: 225, sat: 100 }),
-    new DemoLight('demo4', 'TL97C practical', 'Demo · TL97C', tl, { bri: 40, cct: 2700 }),
-    new DemoLight('demo5', 'RC60B bounce', 'Demo · RC60B via Wi-Fi', { rgb: false, gm: false, cctMin: 2700, cctMax: 6500 }, { bri: 80, cct: 4300 }),
+    new DemoLight('demo1', 'Key · TL97C', 'Demo', tl, { bri: 70, cct: 3200 }),
+    new DemoLight('demo2', 'Fill · TL90C', 'Demo', { rgb: true, gm: true, cctMin: 2500, cctMax: 10000 }, { bri: 35, cct: 5600 }),
+    new DemoLight('demo3', 'Back · TL90C', 'Demo', { rgb: true, gm: true, cctMin: 2500, cctMax: 10000 }, { mode: 'hsi', bri: 50, hue: 225, sat: 80 }),
+    new DemoLight('demo4', 'Practical · TL21C', 'Demo', tl, { bri: 25, cct: 2700 }),
+    new DemoLight('demo5', 'RC 60C', 'Demo', { rgb: true, gm: true, cctMin: 2700, cctMax: 6500 }, { bri: 80, cct: 5600 }),
   ].forEach((l) => { lights.set(l.id, l); render(l); });
-  notice('Demo mode: these lights are pretend. Add your real ones with + Add light.');
+  select([...lights.values()][0], false);
+  notice('Demo mode: these lights are pretend. Add your real ones with +.');
 }
 
 // ---------- boot ----------
@@ -765,7 +871,7 @@ $('#openAdd').addEventListener('click', () => { $('#shareMesh').hidden = !Object
 $('#addSr').onclick = () => { dlgAdd.close(); addBleLight(false, 'smallrig'); };
 $('#addHub').onclick = () => { dlgAdd.close(); openHubDialog(); };
 $('#openRaw').onclick = () => { dlgAdd.close(); $('#dlgRaw').showModal(); };
-for (const b of document.querySelectorAll('[data-add]')) b.onclick = () => (b.dataset.add === 'ble' ? addBleLight() : b.dataset.add === 'sr' ? addBleLight(false, 'smallrig') : openHubDialog());
+for (const b of document.querySelectorAll('[data-add]')) b.onclick = () => (b.dataset.add === 'sheet' ? $('#openAdd').click() : b.dataset.add === 'ble' ? addBleLight() : b.dataset.add === 'sr' ? addBleLight(false, 'smallrig') : openHubDialog());
 $('#demoBtn').onclick = () => { for (const l of [...lights.values()]) if (l instanceof DemoLight) { l.el.remove(); lights.delete(l.id); } startDemo(); };
 if (!navigator.bluetooth) {
   // Buttons stay clickable so a click always explains itself.

@@ -38,6 +38,12 @@ const ZERO16 = new Uint8Array(16);
 // Older or iOS Web Bluetooth browsers may only have writeValue.
 const dvBytes = (v) => new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice();
 const writeNoResp = (c, v) => (c.writeValueWithoutResponse ? c.writeValueWithoutResponse(v) : c.writeValue(v));
+// Bluetooth calls can hang forever on a light that drops out mid-way (seen on iOS and macOS).
+// Every GATT step gets a deadline so the app always moves on and says what happened.
+export function within(ms, p, what) {
+  let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${what} took too long`)), ms); })]).finally(() => clearTimeout(t));
+}
+const hasService = (server, uuid) => within(8000, server.getPrimaryService(uuid), 'Reading the light').then(() => true, () => false);
 
 // ---------- AES primitives on WebCrypto ----------
 const keyCache = new Map();
@@ -198,9 +204,11 @@ export class MeshNet {
     return true;
   }
   async derive() {
-    this.netKey = unhex(this.st.netKey); this.appKey = unhex(this.st.appKey);
-    Object.assign(this, await k2(this.netKey, new Uint8Array([0])));
-    this.aid = await k4(this.appKey);
+    // Work out the keys first and only then swap them in, so an import during startup can't be overwritten.
+    const st = this.st, netKey = unhex(st.netKey), appKey = unhex(st.appKey);
+    const keys = await k2(netKey, new Uint8Array([0])), aid = await k4(appKey);
+    if (this.st !== st) return this.ready;
+    Object.assign(this, keys, { netKey, appKey, aid });
   }
   save() { this.store.set('sl.mesh', this.st); }
   nextSeq() { const s = this.st.seq++; this.save(); return s; }
@@ -238,27 +246,43 @@ export class SmallRigLink {
 
   async connect() {
     await this.net.ready;
-    let server = await this.device.gatt.connect();
-    const hasProxy0 = await server.getPrimaryService(SMALLRIG.proxy).then(() => true, () => false);
-    // Prefer the proxy when the light already offers it: it is paired, maybe to us on another device.
-    const hasProv = !hasProxy0 && await server.getPrimaryService(SMALLRIG.prov).then(() => true, () => false);
-    if (hasProv) {
-      this.onStep('Pairing with the light…');
-      await this.provision(server);
+    const step = (msg, frac) => this.onStep(msg, frac);
+    step('Connecting…', 0.1);
+    let server = await within(15000, this.device.gatt.connect(), 'Connecting');
+    const hasProxy = await hasService(server, SMALLRIG.proxy);
+    const hasProv = await hasService(server, SMALLRIG.prov);
+    if (this.node?.configured && hasProxy) {
+      step('Connecting…', 0.6);
+    } else if (hasProv) {
+      // Unpaired (or reset): pair it to our network. An old record for this light is stale now.
+      if (this.node) this.net.dropNode(this.device.id);
+      step('Pairing · step 1 of 4', 0.2);
+      await this.provision(server, step);
+      step('Pairing · step 3 of 4', 0.6);
       server = await this.reconnectProxy();
-    } else if (!this.node) {
-      const hasProxy = await server.getPrimaryService(SMALLRIG.proxy).then(() => true, () => false);
-      if (hasProxy && Object.keys(this.net.st.nodes).length) {
-        this.onStep('Looking for this light in your network…');
-        await this.openProxy(server);
-        if (await this.claimNode()) return;
-      }
+    } else if (hasProxy && !this.node) {
+      step('Looking for this light in your network…', 0.5);
+      await this.openProxy(server);
+      if (await this.claimNode()) return;
+      // Just paired and came back under a new Bluetooth identity: take over that pairing.
+      if (!this.adoptPending()) { try { this.device.gatt.disconnect(); } catch {} throw new Error(PAIRED_ELSEWHERE); }
+    } else if (!hasProxy) {
       try { this.device.gatt.disconnect(); } catch {}
-      throw new Error(hasProxy ? PAIRED_ELSEWHERE : 'This is not a SmallRig mesh light (or it is the wrong device). If it is the SmallRig, open + Add light > BLE explorer, connect to it and send Claude a screenshot.');
+      throw new Error('This is not a SmallRig mesh light (or it is the wrong device). If it is the SmallRig, open + Add light > BLE explorer, connect to it and send Claude a screenshot.');
     }
-    await this.openProxy(server);
-    if (!this.node.configured) { this.onStep('Setting up the light…'); await this.configure(); }
+    if (!this.inC) await this.openProxy(server);
+    if (!this.node.configured) { step('Pairing · step 4 of 4', 0.8); await this.configure(); }
     if (this.node.prefix == null) await this.probePrefix();
+  }
+
+  // A light paired in the last 10 minutes that never finished setup belongs to whoever picks it next.
+  adoptPending() {
+    const cands = Object.entries(this.net.st.nodes).filter(([, n]) => !n.configured && Date.now() - (n.at || 0) < 600000);
+    if (!cands.length) return false;
+    const [id, n] = cands.sort((a, b) => (b[1].at || 0) - (a[1].at || 0))[0];
+    this.net.setNode(this.device.id, n);
+    if (id !== this.device.id) this.net.dropNode(id);
+    return true;
   }
 
   async reconnectProxy() {
@@ -268,24 +292,25 @@ export class SmallRigLink {
     for (let i = 0; i < 6; i++) {
       await sleep(1500 + i * 1000);
       try {
-        const s = await this.device.gatt.connect();
-        await s.getPrimaryService(SMALLRIG.proxy);
+        const s = await within(15000, this.device.gatt.connect(), 'Reconnecting');
+        await within(8000, s.getPrimaryService(SMALLRIG.proxy), 'Reading the light');
         return s;
       } catch (e) { last = e; try { this.device.gatt.disconnect(); } catch {} }
     }
-    throw new Error('Paired, but the light did not come back: ' + (last?.message || 'timeout') + '. Turn it off and on, then press Reconnect.');
+    const e = new Error('Paired. The light restarted under a new Bluetooth name, so pick it once more to finish.');
+    e.repick = true; e.cause = last; throw e;
   }
 
-  async provision(server) {
-    const svc = await server.getPrimaryService(SMALLRIG.prov);
-    const inC = await svc.getCharacteristic(SMALLRIG.provIn);
-    const outC = await svc.getCharacteristic(SMALLRIG.provOut);
+  async provision(server, step = () => {}) {
+    const svc = await within(8000, server.getPrimaryService(SMALLRIG.prov), 'Reading the light');
+    const inC = await within(8000, svc.getCharacteristic(SMALLRIG.provIn), 'Reading the light');
+    const outC = await within(8000, svc.getCharacteristic(SMALLRIG.provOut), 'Reading the light');
     const q = queue(), feed = reassembler();
     outC.addEventListener('characteristicvaluechanged', (e) => {
       const m = feed(dvBytes(e.target.value));
       if (m && m.type === 3) q.push(m.data);
     });
-    await outC.startNotifications();
+    await within(8000, outC.startNotifications(), 'Starting pairing');
     const STEP = ['invite', 'capabilities', 'start', 'public key', 'input', 'confirmation', 'random', 'keys', 'complete'];
     const send = async (type, params) => {
       try { for (const p of proxyPdus(3, cat([type], params))) await writeNoResp(inC, p); }
@@ -300,6 +325,7 @@ export class SmallRigLink {
     const invite = new Uint8Array([0x00]);
     await send(0x00, invite);
     const caps = await recv(0x01);
+    step('Pairing · step 2 of 4', 0.4);
     const elems = Math.max(1, caps[0]);
     const start = new Uint8Array([0, 0, 0, 0, 0]); // FIPS P-256, no OOB public key, no OOB auth
     await send(0x02, start);
@@ -325,22 +351,23 @@ export class SmallRigLink {
     const data = cat(this.net.netKey, [0, 0], [0], be32(this.net.st.iv), be16(addr));
     const { ct, mic } = await ccmEncrypt(sessionKey, sessionNonce, data, 8);
     // Remember the light before it gets the keys, so an interrupted pairing is recoverable.
-    this.net.setNode(this.device.id, { addr, elems, devKey: hex(devKey), configured: false, prefix: null });
+    this.net.setNode(this.device.id, { addr, elems, devKey: hex(devKey), configured: false, prefix: null, at: Date.now() });
     await send(0x07, cat(ct, mic));
     await recv(0x08);
     try { await outC.stopNotifications(); } catch {}
   }
 
   async openProxy(server) {
-    const svc = await server.getPrimaryService(SMALLRIG.proxy);
-    this.inC = await svc.getCharacteristic(SMALLRIG.proxyIn);
-    const outC = await svc.getCharacteristic(SMALLRIG.proxyOut);
+    const svc = await within(8000, server.getPrimaryService(SMALLRIG.proxy), 'Reading the light');
+    const inC = await within(8000, svc.getCharacteristic(SMALLRIG.proxyIn), 'Reading the light');
+    const outC = await within(8000, svc.getCharacteristic(SMALLRIG.proxyOut), 'Reading the light');
+    this.inC = inC;
     const feed = reassembler();
     outC.addEventListener('characteristicvaluechanged', (e) => {
       const m = feed(dvBytes(e.target.value));
       if (m && m.type === 0) this.onNetwork(m.data).catch(() => {});
     });
-    await outC.startNotifications();
+    await within(8000, outC.startNotifications(), 'Opening the light');
     // An empty reject list = forward everything to us (the default accept list forwards nothing).
     await this.sendNet({ ctl: 1, ttl: 0, dst: 0x0000, transport: new Uint8Array([0x00, 0x01]), proxy: true });
   }

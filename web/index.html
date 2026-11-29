@@ -12,233 +12,285 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <title>Studio Lights</title>
 <style>
-/* VOICE work tool, used one-handed on a dark set
-   IDEA a lighting console: each light is a channel strip with a readout and a fader
-   PICTURE every light's own colour, glowing in its card, so you can match the room at a glance
-   COLOUR graphite ground fixed dark (a bright phone ruins a dark set), warm white ink, gel-orange accent
-   TYPE Barlow Condensed style readouts, system sans for everything else (no web fonts, works offline)
-   LAYOUT laptop: master strip across the top, light cards in a grid; phone: one column, same order */
-:root{color-scheme:dark;--bg:#121314;--panel:#1c1d20;--panel2:#26282c;--line:#34363b;--ink:#f3f0ea;--muted:#a3a19c;--accent:#ff7a45;--ok:#4fd18b;--warn:#ffc44d;--bad:#ff6464}
+/* Dark, phone-first, big targets. Layout follows design/0-overview-phone.png and 8-laptop.png:
+   phone = list of compact cards, tap one for its full controls; laptop = list left, controls right. */
+:root{color-scheme:dark;--bg:#0d0e0f;--card:#17181a;--card2:#1f2023;--line:#2a2c30;--tx:#efece7;--mut:#8f8b85;--acc:#ff7a45;--ok:#45d483;--warn:#ffb23f;--err:#ff5a52}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
-html,body{margin:0;background:var(--bg);color:var(--ink)}
-body{font:16px/1.45 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:max(12px,env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) 96px max(16px,env(safe-area-inset-left,0px));max-width:1240px;margin:0 auto;overflow-x:clip;-webkit-tap-highlight-color:transparent}
-.num{font-family:"Barlow Condensed","Roboto Condensed","Arial Narrow",system-ui,sans-serif;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
-button{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:12px;min-height:44px;padding:0 14px;cursor:pointer;touch-action:manipulation}
-button:active{transform:translateY(1px);background:#303237}
-button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-button.primary{background:var(--accent);border-color:var(--accent);color:#1d0d05;font-weight:650}
+html,body{margin:0;background:var(--bg);color:var(--tx)}
+body{font:16px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,"Segoe UI",Roboto,sans-serif;padding:max(10px,env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) 40px max(16px,env(safe-area-inset-left,0px));overflow-x:clip;-webkit-tap-highlight-color:transparent}
+button{font:inherit;color:var(--tx);background:var(--card2);border:0;border-radius:14px;min-height:48px;padding:0 16px;cursor:pointer;touch-action:manipulation;font-weight:700}
+button:active{filter:brightness(1.25)}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 button:disabled{opacity:.4;cursor:default}
-header{display:flex;align-items:center;gap:10px;margin-bottom:12px}
-header h1{font-size:22px;margin:0 auto 0 0;letter-spacing:-.02em}
-#hubBar{display:flex;flex-wrap:wrap;gap:6px;margin:-2px 0 12px}
+.acc,button.primary{background:var(--acc);color:#160b05}
+.linkish{background:none;color:var(--acc);min-height:44px;padding:0 4px;font-weight:600}
+.app{max-width:1440px;margin:0 auto}
+.hd{display:flex;align-items:center;gap:10px;margin:6px 0 16px;min-height:52px}
+.hd h1{font-size:28px;font-weight:800;letter-spacing:-.5px;margin:0 auto 0 0;display:flex;align-items:baseline;gap:8px}
+#build{font-size:11px;font-weight:500;color:var(--mut);letter-spacing:0}
+.plus{width:52px;height:52px;padding:0;border-radius:16px;background:var(--acc);color:#140b06;font-size:32px;font-weight:600;line-height:1}
+.ghost{width:52px;height:52px;padding:0;border-radius:16px;display:grid;place-items:center}
+.back{background:none;color:var(--acc);font-weight:650;font-size:17px;padding:0 4px;margin-right:auto}
+#hubBar{display:flex;flex-wrap:wrap;gap:6px;margin:-6px 0 12px}
 #hubBar:empty{display:none}
-.pill{display:inline-flex;align-items:center;gap:7px;min-height:32px;font-size:13px;color:var(--muted);border-radius:20px;padding:0 12px}
-.noteBtn{margin-top:8px;background:#ff7a45;color:#121314;border:0;border-radius:8px;padding:8px 12px;font-weight:600;cursor:pointer}
-.linkish{background:none;border:0;color:#ff9a70;text-decoration:underline;padding:0;font:inherit;cursor:pointer}
-.note{background:#2a2118;border:1px solid #5a3a22;color:#ffd9c2;border-radius:12px;padding:10px 14px;font-size:14px;margin:0 0 12px}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:14px}
-.master{margin-bottom:12px;display:grid;gap:10px 24px;grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);align-items:start}
-.master .mh{display:flex;flex-direction:column;gap:8px}
-.master h2{margin:0;font-size:17px}
-.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))}
-.light{transition:opacity .2s}
-.light.off{opacity:.62}
-.top{display:flex;align-items:center;gap:12px}
-.glow{width:46px;height:46px;border-radius:50%;flex:none;border:1px solid #0008;transition:background .15s,box-shadow .15s}
-.who{flex:1}
-.name{font-weight:650;font-size:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sub{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px;overflow:hidden;white-space:nowrap}
-.subt{overflow:hidden;text-overflow:ellipsis}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--bad);flex:none}
-.dot.ok{background:var(--ok)}.dot.wait{background:var(--warn)}
-.gear{width:44px;padding:0;font-size:19px;background:none;border-color:transparent;color:var(--muted)}
-.switch{position:relative;width:64px;height:38px;flex:none}
-.switch input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer;z-index:1}
-.switch span{position:absolute;inset:0;background:#3a3c41;border-radius:40px;transition:.15s;pointer-events:none}
-.switch span::after{content:"";position:absolute;width:30px;height:30px;left:4px;top:4px;background:#fff;border-radius:50%;transition:.15s}
-.switch input:checked+span{background:var(--accent)}
-.switch input:checked+span::after{transform:translateX(26px)}
-.seg{display:grid;grid-template-columns:1fr 1fr;background:var(--panel2);border-radius:12px;padding:3px;margin:12px 0 2px}
-.seg button{border:0;background:none;color:var(--muted);min-height:38px}
-.seg button.on{background:#3a3c41;color:var(--ink);font-weight:600}
-.ctl{margin-top:12px}
-.ctl .lab{display:flex;justify-content:space-between;align-items:baseline;font-size:13px;color:var(--muted);margin-bottom:6px}
-.ctl .lab .num{font-size:26px;line-height:1;color:var(--ink)}
-.fader{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;gap:8px;align-items:center}
-.fader button{padding:0;font-size:22px;line-height:1}
-input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:40px;border-radius:12px;background:var(--track);outline:none;margin:0;touch-action:none;border:1px solid #0006}
-input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:46px;border-radius:9px;background:#fff;border:3px solid #111;box-shadow:0 1px 6px #000a}
-input[type=range]::-moz-range-thumb{width:22px;height:42px;border-radius:9px;background:#fff;border:3px solid #111}
-.bri{--track:linear-gradient(90deg,#0b0b0b,#f6f4ef)}
-.cct{--track:linear-gradient(90deg,#ff8a1f,#ffc78a 25%,#fff3e3 50%,#e4eeff 75%,#bcd3ff)}
-.hue{--track:linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)}
-.sat{--track:linear-gradient(90deg,#eee,var(--hc,#f00))}
-.gm{--track:linear-gradient(90deg,#e15be1,#f2f2f2,#5fd65f)}
-.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.chips button{min-height:36px;padding:0 11px;font-size:14px;border-radius:10px}
-.chips button.on{border-color:var(--ink);background:#3a3c41}
-.chips .sw{width:36px;padding:0;border-color:#0006}
-.chips .sw.on{outline:2px solid var(--ink);outline-offset:2px}
-.status{font-size:13px;color:var(--bad);margin-top:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.status:has(.err:empty):has(.reconnectBtn[hidden]){display:none}
-.empty{text-align:center;padding:48px 0}
-.empty h2{font-size:30px;letter-spacing:-.02em;margin:0 0 6px}
-.empty p{color:var(--muted);margin:0 auto 20px;max-width:440px}
-.choices{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));max-width:620px;margin:0 auto;text-align:left}
-.choice{display:block;min-height:0;padding:16px;border-radius:16px;text-align:left}
-.choice b{display:block;font-size:17px;margin-bottom:4px}
-.choice span{color:var(--muted);font-size:14px}
-dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:20px;width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 40px);padding:18px}
-dialog::backdrop{background:#000b}
-dialog h2{margin:0 0 12px;font-size:19px}
-.field{display:grid;gap:5px;margin:10px 0;font-size:13px;color:var(--muted)}
-.field input,.field select{font:inherit;font-size:16px;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 12px;width:100%}
-.check{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink);min-height:44px}
-.check input{width:20px;height:20px}
+.pill{display:inline-flex;align-items:center;gap:7px;min-height:34px;font-size:13px;color:var(--mut);border-radius:20px;padding:0 12px;font-weight:600}
+.card{background:var(--card);border-radius:22px;padding:14px 16px;margin-bottom:10px;border:1px solid var(--line)}
+.row{display:flex;align-items:center;gap:14px}
+.grow{flex:1;min-width:0}
+.sw{width:46px;height:46px;border-radius:50%;flex:none;transition:background .15s,box-shadow .15s}
+.nm{font-size:19px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub{font-size:14px;color:var(--mut);margin-top:2px;display:flex;align-items:center;overflow:hidden;white-space:nowrap}
+.sub .st{overflow:hidden;text-overflow:ellipsis}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:7px;flex:none}
+.dot.w{background:var(--warn)}.dot.e{background:var(--err)}.dot.x{background:#55585d}
+.light{cursor:pointer;transition:opacity .2s}
+.light.off .sw{opacity:.6}
+.tog{position:relative;width:64px;height:38px;flex:none;display:block}
+.tog input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer;z-index:1}
+.tog span{position:absolute;inset:0;background:#34363a;border-radius:20px;transition:.15s;pointer-events:none}
+.tog span::after{content:"";position:absolute;width:30px;height:30px;left:4px;top:4px;background:#cfcac3;border-radius:50%;transition:.15s}
+.tog input:checked+span{background:var(--acc)}
+.tog input:checked+span::after{transform:translateX(26px);background:#fff}
+.tog input:disabled+span{opacity:.4}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;margin:0;display:block;outline:none;cursor:pointer}
+input[type=range]:disabled{opacity:.45;cursor:default}
+/* compact brightness bar on each card */
+.bar{position:relative;margin-top:12px}
+.bar input{height:44px;border-radius:14px;touch-action:pan-y;background:linear-gradient(90deg,#ffffff1c,#ffffff42) 0 0/var(--p,50%) 100% no-repeat,#26282b}
+.bar input::-webkit-slider-thumb{-webkit-appearance:none;width:4px;height:44px;border-radius:2px;background:#ffffffaa}
+.bar input::-moz-range-thumb{width:4px;height:44px;border:0;border-radius:2px;background:#ffffffaa}
+.bar b{position:absolute;left:14px;top:0;line-height:44px;font-size:15px;pointer-events:none}
+.bar em{position:absolute;right:14px;top:0;line-height:44px;font-size:14px;color:var(--mut);font-style:normal;pointer-events:none}
+/* big sliders on the light screen */
+.track{height:56px;border-radius:18px;touch-action:none;background:var(--track)}
+.track::-webkit-slider-thumb{-webkit-appearance:none;width:30px;height:64px;border-radius:12px;background:#fff;border:3px solid var(--bg);box-shadow:0 2px 10px #0008}
+.track::-moz-range-thumb{width:24px;height:58px;border-radius:12px;background:#fff;border:3px solid var(--bg);box-shadow:0 2px 10px #0008}
+.track.thin{height:44px;border-radius:14px}
+.track.thin::-webkit-slider-thumb{height:52px}
+.t-bri{--track:linear-gradient(90deg,#222,var(--to,#fff5e6))}
+.t-cct{--track:linear-gradient(90deg,#ff8a2b,#ffd6a1 30%,#fff 55%,#cfe0ff 80%,#9fc2ff)}
+.t-gm{--track:linear-gradient(90deg,#d34bd3,#3a3a3a 50%,#4bd36a)}
+.t-hue{--track:linear-gradient(90deg,red,#ff0,lime,cyan,blue,#f0f,red)}
+.t-sat{--track:linear-gradient(90deg,#fff,var(--hc,red))}
+.master{background:linear-gradient(180deg,#1d1e21,#17181a);margin-bottom:16px}
+.btn2{flex:1;height:52px;font-size:17px}
+.lbl{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);font-weight:700;margin:16px 0 8px;display:flex;justify-content:space-between;align-items:baseline}
+.lbl b{color:var(--tx);font-size:20px;letter-spacing:0;text-transform:none;font-variant-numeric:tabular-nums}
+.steps{display:flex;gap:10px;margin-top:10px}.steps button{flex:1;font-size:17px;padding:0}
+.chips{display:flex;gap:8px;margin-top:10px}
+.chip{flex:1;min-width:0;padding:0 2px;font-size:16px;font-variant-numeric:tabular-nums}
+.chip.on{background:#fff;color:#111}
+.seg{display:flex;background:var(--card2);border-radius:18px;padding:4px;margin-top:4px}
+.seg button{flex:1;height:50px;background:none;color:var(--mut);font-size:17px}
+.seg .on{background:#fff;color:#111}
+.glow{min-height:128px;border-radius:26px;margin:4px 0 14px;display:flex;align-items:flex-end;justify-content:space-between;gap:10px;padding:16px 18px;color:#111;transition:background .15s}
+.glow.dark{color:#fff}
+.glow .gn{font-size:15px;font-weight:700;opacity:.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.glow .big{font-size:44px;font-weight:800;letter-spacing:-1px;line-height:1.05;font-variant-numeric:tabular-nums}
+.glow .sm{font-size:15px;font-weight:700;opacity:.75;text-align:right;white-space:nowrap}
+.dots{display:flex;gap:10px;margin-top:10px;flex-wrap:wrap}
+.dots button{width:50px;height:50px;padding:0;border-radius:50%;box-shadow:inset 0 0 0 2px #ffffff26}
+.dots .on{outline:3px solid #fff;outline-offset:3px}
+.state{margin-top:12px;border-radius:14px;padding:12px 14px;font-size:15px;line-height:1.35;display:flex;gap:10px;align-items:center;cursor:default}
+.state.w{background:#2b2414;color:#ffd58a}.state.e{background:#2c1716;color:#ffb3ae}
+.state .a{margin-left:auto;background:#ffffff18;min-height:44px;padding:0 14px;white-space:nowrap;flex:none}
+.state .stT{overflow-wrap:anywhere}
+.spin{width:18px;height:18px;border-radius:50%;border:3px solid #ffd58a44;border-top-color:#ffd58a;flex:none;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(1turn)}}
+.prog{height:8px;border-radius:4px;background:#ffffff14;margin-top:12px;overflow:hidden}.prog i{display:block;height:100%;width:0;background:var(--warn);border-radius:4px;transition:width .4s}
+.banner{border-radius:20px;padding:14px 16px;margin-bottom:14px;background:#2a2016;border:1px solid #5a3d1f}
+.banner .t{font-size:16px;font-weight:700;color:#ffd9c2}.banner .d{font-size:14px;color:#d6b9a4;margin-top:4px;line-height:1.4;overflow-wrap:anywhere}
+.banner .go{margin-top:12px;width:100%;height:52px;font-size:17px;font-weight:800}
+.banner .d b{display:block;color:#ffd9c2;user-select:all;margin-top:4px}
+#notice{display:flex;gap:10px;align-items:flex-start}
+#notice .x{background:none;min-height:32px;padding:0 6px;color:#d6b9a4;font-size:20px;line-height:1}
+#noticeBtn{margin-top:10px;min-height:44px}
+/* first run */
+.first{text-align:center;max-width:460px;margin:0 auto;padding-top:min(12vh,110px)}
+.logo{width:84px;height:84px;border-radius:26px;background:radial-gradient(circle at 35% 30%,#ffd2b8,#ff7a45);margin:0 auto 22px;box-shadow:0 0 60px #ff7a4566}
+.first h2{font-size:30px;letter-spacing:-.5px;margin:0}
+.first p{color:var(--mut);margin:8px 12px 30px}
+.opt{display:flex;gap:14px;align-items:center;background:var(--card2);border-radius:20px;padding:16px;margin-bottom:10px;width:100%;text-align:left;min-height:0;font-weight:400}
+.ic{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;flex:none}
+.opt .t{font-size:18px;font-weight:700;display:block}.opt .d{font-size:14px;color:var(--mut);margin-top:3px;line-height:1.35;display:block}
+.chev{color:#666;font-size:26px;flex:none}
+.note{font-size:14px;color:var(--mut);line-height:1.45}
+.center{text-align:center}
+/* dialogs: bottom sheets on a phone, panels on a laptop */
+dialog{background:#1a1b1d;color:var(--tx);border:1px solid var(--line);padding:12px 16px calc(22px + env(safe-area-inset-bottom,0px));width:100%;max-width:100%;max-height:92dvh;margin:auto 0 0;border-radius:30px 30px 0 0;overflow:auto}
+dialog::backdrop{background:#000a}
+dialog h2{margin:4px 4px 14px;font-size:22px}
+.grab{width:44px;height:5px;border-radius:3px;background:#444;margin:0 auto 14px}
+@media (min-width:640px){dialog{width:min(560px,calc(100vw - 32px));margin:auto;border-radius:24px;padding:20px}.grab{display:none}}
+.field{display:grid;gap:8px;margin:0 0 16px;font-size:14px;color:var(--mut);font-weight:600}
+.field input,.field select{font:inherit;font-size:18px;font-weight:400;color:var(--tx);background:var(--card2);border:0;border-radius:16px;height:54px;padding:0 16px;width:100%}
+.check{display:flex;align-items:center;gap:10px;font-size:15px;color:var(--tx);min-height:48px}
+.check input{width:22px;height:22px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}
 .actions .left{margin-right:auto}
-.hint{font-size:13px;color:var(--muted)}
+.danger{width:100%;height:54px;color:var(--err);background:#2a1615;margin-top:6px}
+details{margin:0 0 16px}
+summary{cursor:pointer;color:var(--mut);font-weight:600;font-size:14px;min-height:44px;display:flex;align-items:center}
+.hint{font-size:13px;color:var(--mut)}
+.sheetHd{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+.sheetHd button{background:none;color:var(--acc);padding:0 4px}
 pre.log{background:#0b0b0c;border:1px solid var(--line);border-radius:10px;padding:8px;height:170px;overflow:auto;font:12px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0}
 .chars{font:12px ui-monospace,Menlo,monospace;max-height:240px;overflow:auto}
 .chars .c{padding:6px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .chars .c .row{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
-.chars input{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px;flex:1;min-width:140px}
+.chars input{font:inherit;color:var(--tx);background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:6px;flex:1;min-width:140px}
 .chars button{min-height:34px}
-.tag{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:20px;padding:1px 7px}
-@media (max-width:760px){.master{grid-template-columns:minmax(0,1fr)}.master .mh{flex-direction:row;align-items:center;justify-content:space-between}}
-@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+/* phone: one screen at a time */
+#detail.none{display:none}
+@media (max-width:979px){
+  #detail{display:none}
+  body.detailOpen #detail{display:block}
+  body.detailOpen #listPane{display:none}
+  #detail .wideOnly{display:none}
+}
+/* laptop: list left, light right */
+@media (min-width:980px){
+  body{padding:0}
+  .app{display:grid;grid-template-columns:minmax(0,1fr) 460px;min-height:100dvh}
+  #listPane{padding:18px 28px 40px}
+  #lights{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
+  #lights .card{margin:0}
+  #detail{border-left:1px solid var(--line);background:#111214;padding:18px 28px 40px;position:sticky;top:0;height:100dvh;overflow:auto}
+  #detail .back{display:none}
+  #detail .hd{justify-content:flex-end}
+  .light.sel{outline:2px solid var(--acc);outline-offset:-1px}
+  body.noLights .app{grid-template-columns:1fr}
+  body.noLights #detail{display:none}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
 <body>
-<header>
-  <h1>Studio Lights <small id="build" style="font-size:11px;font-weight:500;opacity:.45;margin-left:6px">29 Nov · 8</small></h1>
-  <button id="openAdd" class="primary">+ Add light</button>
-</header>
-<div id="hubBar"></div>
-<div id="notice" class="note" role="status" hidden></div>
-<div id="repick" class="note" hidden>
-  <div id="repickMsg"></div>
-  <button id="repickBtn" class="noteBtn"></button>
-  <div style="font-size:12px;opacity:.8;margin-top:8px">To stop this happening on every reload: paste <b id="repickFlag" style="user-select:all"></b> into the address bar, set it to Enabled, then restart the browser.</div>
+<div class="app">
+<section id="listPane">
+  <header class="hd">
+    <h1>Lights <span id="build">29 Nov · 10</span></h1>
+    <button id="openAdd" class="plus" aria-label="Add a light">+</button>
+  </header>
+  <div id="hubBar"></div>
+  <div id="notice" class="banner" role="status" hidden><div class="grow"><div class="d" id="noticeT" style="margin:0;color:#ffd9c2;font-size:15px"></div><button id="noticeBtn" class="acc" hidden></button></div><button class="x" id="noticeX" aria-label="Dismiss">×</button></div>
+  <div id="repick" class="banner" hidden>
+    <div class="t" id="repickT"></div>
+    <div class="d">One tap per light brings them back.</div>
+    <button id="repickBtn" class="go acc"></button>
+    <div class="d" id="repickFix" style="margin-top:12px">To stop this on every reload, open each of these in the address bar, set it to Enabled, then relaunch the browser:<span id="repickFlags"></span></div>
+  </div>
+
+  <section class="card master" id="master" hidden>
+    <div class="nm" style="font-size:17px">All lights</div><div class="sub" id="mSub"></div>
+    <div class="bar"><input id="mBri" type="range" min="0" max="100" value="50" aria-label="Brightness of all lights"><b id="mBriV">50%</b><em>drag to dim all</em></div>
+    <div class="chips" id="mChips"></div>
+    <div class="row" style="margin-top:10px;gap:10px"><button class="btn2" id="allOff">All off</button><button class="btn2 acc" id="allOn">All on</button></div>
+  </section>
+
+  <main id="lights"></main>
+
+  <section id="empty" class="first">
+    <div class="logo"></div>
+    <h2>Studio Lights</h2>
+    <p>Brightness, temperature and colour for all your lights. No accounts, works with no signal.</p>
+    <button class="opt" data-add="sheet"><span class="ic" style="background:#2c2117"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#ffb27f" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z"/></svg></span><span class="grow"><span class="t">Add my first light</span><span class="d">Neewer or SmallRig, straight over Bluetooth.</span></span><span class="chev">›</span></button>
+    <button class="opt" data-add="hub"><span class="ic" style="background:#16261c"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#7fe0a5" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1" fill="#7fe0a5"/></svg></span><span class="grow"><span class="t">I have the hub</span><span class="d">Join the StudioLights Wi-Fi first.</span></span><span class="chev">›</span></button>
+    <button class="linkish" id="demoBtn" style="margin-top:10px">Try it with pretend lights</button>
+  </section>
+</section>
+
+<aside id="detail" class="none">
+  <div class="hd"><button class="back" id="dBack">‹ Lights</button><button class="ghost" id="dGear" aria-label="Light settings"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button><label class="tog" aria-label="Power"><input type="checkbox" id="dPower"><span></span></label></div>
+  <div class="glow" id="dGlow"><div class="grow"><div class="gn" id="dName"></div><div class="big" id="dBig"></div></div><div class="sm" id="dSm"></div></div>
+  <div class="state" id="dState" hidden><span class="spin"></span><span class="stT"></span><button class="a"></button></div>
+  <div class="seg" id="dSeg"><button data-mode="cct">White</button><button data-mode="hsi">Colour</button></div>
+  <div class="lbl">Brightness <b id="dBriV"></b></div>
+  <input id="dBri" class="track t-bri" type="range" min="0" max="100" aria-label="Brightness">
+  <div class="steps"><button data-step="-10">−10</button><button data-step="-1">−1</button><button data-step="1">+1</button><button data-step="10">+10</button></div>
+  <div class="m-cct">
+    <div class="lbl">Colour temperature <b id="dCctV"></b></div>
+    <input id="dCct" class="track t-cct" type="range" step="50" aria-label="Colour temperature">
+    <div class="chips" id="dChips"></div>
+  </div>
+  <div class="m-cct" id="dGmBox">
+    <div class="lbl">Green / Magenta <b id="dGmV"></b></div>
+    <input id="dGm" class="track thin t-gm" type="range" min="-50" max="50" aria-label="Green magenta">
+  </div>
+  <div class="m-hsi">
+    <div class="lbl">Colour <b id="dHueV"></b></div>
+    <input id="dHue" class="track t-hue" type="range" min="0" max="360" aria-label="Hue">
+    <div class="lbl">Saturation <b id="dSatV"></b></div>
+    <input id="dSat" class="track thin t-sat" type="range" min="0" max="100" aria-label="Saturation">
+    <div class="lbl">Quick colours</div>
+    <div class="dots" id="dDots"></div>
+  </div>
+</aside>
 </div>
 
-<section class="panel master" id="master" hidden>
-  <div class="mh">
-    <h2>All lights</h2>
-    <div style="display:flex;gap:8px"><button id="allOn">All on</button><button id="allOff">All off</button></div>
-  </div>
-  <div class="ctl" style="margin:0">
-    <div class="lab">Brightness <span class="num" id="mBriV">50%</span></div>
-    <div class="fader"><button data-mstep="bri:-5" aria-label="Dimmer">−</button><input id="mBri" class="bri" type="range" min="0" max="100" value="50" aria-label="All brightness"><button data-mstep="bri:5" aria-label="Brighter">+</button></div>
-  </div>
-  <div class="ctl" style="margin:0">
-    <div class="lab">White balance <span class="num" id="mCctV">5600K</span></div>
-    <div class="fader"><button data-mstep="cct:-100" aria-label="Warmer">−</button><input id="mCct" class="cct" type="range" min="2500" max="10000" step="100" value="5600" aria-label="All colour temperature"><button data-mstep="cct:100" aria-label="Cooler">+</button></div>
-    <div class="chips" id="mChips"></div>
-  </div>
-</section>
-
-<main id="lights" class="grid"></main>
-
-<section id="empty" class="empty">
-  <h2>No lights yet</h2>
-  <p>Add your lights once. They reconnect on their own next time.</p>
-  <div class="choices">
-    <button class="choice" data-add="ble"><b>Neewer light</b><span>Pair a Neewer straight from this phone or laptop. Chrome or Edge, no extra hardware.</span></button>
-    <button class="choice" data-add="sr"><b>SmallRig light</b><span>RC 60C and other SmallGoGo lights, over Bluetooth. Remove it from SmallGoGo first.</span></button>
-    <button class="choice" data-add="hub"><b>ESP32 hub or RC60B</b><span>Lights on the hub's Wi-Fi. Works on iPhone and with no phone signal.</span></button>
-  </div>
-  <p style="margin-top:22px"><button id="demoBtn">Try it with demo lights</button></p>
-</section>
-
 <template id="tplLight">
-  <article class="panel light">
-    <div class="top">
-      <span class="glow"></span>
-      <div class="who"><div class="name"></div><div class="sub"><span class="dot"></span><span class="subt"></span></div></div>
-      <button class="gear" aria-label="Light settings">⚙</button>
-      <label class="switch" aria-label="Power"><input type="checkbox" class="power"><span></span></label>
+  <article class="card light">
+    <div class="row">
+      <span class="sw"></span>
+      <div class="grow"><div class="nm"></div><div class="sub"><span class="dot"></span><span class="st"></span></div></div>
+      <label class="tog" aria-label="Power"><input type="checkbox" class="power"><span></span></label>
     </div>
-    <div class="seg"><button data-mode="cct" class="on">White</button><button data-mode="hsi">Colour</button></div>
-    <div class="ctl">
-      <div class="lab">Brightness <span class="num briV"></span></div>
-      <div class="fader"><button data-step="bri:-5" aria-label="Dimmer">−</button><input class="bri" type="range" min="0" max="100" aria-label="Brightness"><button data-step="bri:5" aria-label="Brighter">+</button></div>
-    </div>
-    <div class="ctl m-cct">
-      <div class="lab">White balance <span class="num cctV"></span></div>
-      <div class="fader"><button data-step="cct:-100" aria-label="Warmer">−</button><input class="cct" type="range" step="100" aria-label="Colour temperature"><button data-step="cct:100" aria-label="Cooler">+</button></div>
-      <div class="chips cctChips"></div>
-    </div>
-    <div class="ctl m-cct m-gm">
-      <div class="lab">Green / magenta <span class="num gmV"></span></div>
-      <input class="gm" type="range" min="-50" max="50" aria-label="Green magenta">
-    </div>
-    <div class="ctl m-hsi">
-      <div class="chips colChips" style="margin:0 0 4px"></div>
-      <div class="lab">Hue <span class="num hueV"></span></div>
-      <input class="hue" type="range" min="0" max="360" aria-label="Hue">
-    </div>
-    <div class="ctl m-hsi">
-      <div class="lab">Saturation <span class="num satV"></span></div>
-      <input class="sat" type="range" min="0" max="100" aria-label="Saturation">
-    </div>
-    <div class="status"><span class="err"></span><button class="primary reconnectBtn" hidden>Reconnect</button></div>
+    <div class="bar"><input class="briBar" type="range" min="0" max="100" aria-label="Brightness"><b class="barV"></b></div>
+    <div class="state" hidden><span class="spin"></span><span class="stT"></span><button class="a"></button></div>
+    <div class="prog" hidden><i></i></div>
   </article>
 </template>
 
 <dialog id="dlgAdd">
-  <h2>Add a light</h2>
-  <div class="choices" style="margin:0">
-    <button class="choice" id="addBle"><b>Neewer light</b><span>Neewer lights, straight from this device. Chrome or Edge on a laptop or Android.</span></button>
-    <button class="choice" id="addSr"><b>SmallRig light</b><span>RC 60C and other SmallGoGo lights. Delete it from the SmallGoGo app first, it can only be paired to one app.</span></button>
-    <button class="choice" id="addHub"><b>ESP32 hub or RC60B</b><span>Join the hub's Wi-Fi first (StudioLights), or use your studio Wi-Fi.</span></button>
-  </div>
-  <p class="hint"><button class="linkish" id="shareMesh" hidden>Use SmallRig on another device (phone or laptop)</button></p>
-  <p class="hint"><button class="linkish" id="addBleAll">Light not showing up? Pick from every Bluetooth device</button></p>
-  <p class="hint" id="bleWhy" hidden></p>
-  <div class="actions"><button id="openRaw" class="left">BLE explorer (advanced)</button><button onclick="this.closest('dialog').close()">Close</button></div>
+  <div class="grab"></div>
+  <h2 tabindex="-1" autofocus>Add a light</h2>
+  <button class="opt" id="addBle"><span class="ic" style="background:#2c2117"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#ffb27f" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z"/></svg></span><span class="grow"><span class="t">Neewer</span><span class="d">Turn the light on, close the Neewer app, then pick it from the list.</span></span><span class="chev">›</span></button>
+  <button class="opt" id="addSr"><span class="ic" style="background:#162232"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#8fb6ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></svg></span><span class="grow"><span class="t">SmallRig</span><span class="d">RC 60C and other SmallGoGo lights. Remove it from SmallGoGo first.</span></span><span class="chev">›</span></button>
+  <button class="opt" id="addHub"><span class="ic" style="background:#16261c"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#7fe0a5" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1" fill="#7fe0a5"/></svg></span><span class="grow"><span class="t">Hub (Wi-Fi)</span><span class="d">ESP32 hub or converted RC60B. Works on iPhone without Bluetooth.</span></span><span class="chev">›</span></button>
+  <p class="note center" style="margin:8px 0 0">Light not in the list? <button class="linkish" id="addBleAll">Show every Bluetooth device</button></p>
+  <p class="note center" style="margin:0"><button class="linkish" id="shareMesh" hidden>Use my SmallRig on another phone or laptop</button></p>
+  <p class="note center" id="bleWhy" hidden></p>
+  <div class="actions"><button id="openRaw" class="left linkish" style="color:var(--mut)">BLE explorer</button><button onclick="this.closest('dialog').close()">Close</button></div>
 </dialog>
 
 <dialog id="dlgLight">
   <form method="dialog" id="formLight">
-    <h2>Light settings</h2>
+    <div class="sheetHd"><button type="button" onclick="this.closest('dialog').close('cancel')">Cancel</button><button value="save">Done</button></div>
+    <h2 tabindex="-1" autofocus>Light settings</h2>
     <div class="field">Name<input name="name" id="fName" required></div>
-    <div class="hint" id="dlgInfo"></div>
     <div id="neewerFields">
       <div class="field">Model<select name="model" id="fModel"></select></div>
-      <div class="field">Protocol
-        <select name="profile" id="fProfile">
-          <option value="classic">Classic (most Neewer lights)</option>
-          <option value="classic-short">Classic, short CCT (TL wands, older lights)</option>
-          <option value="cct-only">Bi-colour only (older panels)</option>
-          <option value="infinity">Infinity / newer (needs MAC)</option>
-        </select>
+      <div class="field">Colour temperature range
+        <div class="two"><input name="cctMin" id="fMin" type="number" step="100" min="1500" max="12000" aria-label="Warmest (K)"><input name="cctMax" id="fMax" type="number" step="100" min="1500" max="12000" aria-label="Coolest (K)"></div>
       </div>
-      <div class="field">Bluetooth MAC (only for Infinity lights)<input name="mac" id="fMac" placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters"></div>
-      <div class="two">
-        <div class="field">Warmest (K)<input name="cctMin" id="fMin" type="number" step="100" min="1500" max="12000"></div>
-        <div class="field">Coolest (K)<input name="cctMax" id="fMax" type="number" step="100" min="1500" max="12000"></div>
+      <div class="field">Light not responding?
+        <button type="button" class="opt" id="btnFind" style="margin:0"><span class="grow"><span class="t" style="font-size:17px">Find the right protocol</span><span class="d">Blinks the light a few ways. You tap the one that worked.</span></span><span class="chev">›</span></button>
       </div>
-      <div class="two">
-        <label class="check"><input type="checkbox" name="rgb" id="fRgb"> Has colour</label>
-        <label class="check"><input type="checkbox" name="gm" id="fGm"> Has green/magenta</label>
+      <div id="findBox" class="banner" hidden>
+        <div class="t" id="findMsg"></div>
+        <div class="actions" style="justify-content:flex-start"><button type="button" class="acc" id="findYes">Yes, it blinked</button><button type="button" id="findNo">No, try next</button></div>
       </div>
-      <div class="actions" style="justify-content:flex-start;align-items:center">
-        <button type="button" id="btnFind">Find protocol</button>
-        <span class="hint">Use this if the light doesn't respond.</span>
-      </div>
-      <div id="findBox" class="note" hidden style="margin-top:10px">
-        <div id="findMsg"></div>
-        <div class="actions" style="justify-content:flex-start"><button type="button" class="primary" id="findYes">Yes, it blinked</button><button type="button" id="findNo">No, try next</button></div>
-      </div>
+      <details>
+        <summary>Advanced</summary>
+        <div class="field">Protocol
+          <select name="profile" id="fProfile">
+            <option value="classic">Classic (most Neewer lights)</option>
+            <option value="classic-short">Classic, short CCT (TL wands, older lights)</option>
+            <option value="cct-only">Bi-colour only (older panels)</option>
+            <option value="infinity">Infinity / newer (needs MAC)</option>
+          </select>
+        </div>
+        <div class="field">Bluetooth MAC (only for Infinity lights)<input name="mac" id="fMac" placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters"></div>
+        <div class="two">
+          <label class="check"><input type="checkbox" name="rgb" id="fRgb"> Has colour</label>
+          <label class="check"><input type="checkbox" name="gm" id="fGm"> Has green/magenta</label>
+        </div>
+      </details>
     </div>
-    <div class="actions">
-      <button value="forget" class="left" formnovalidate>Forget</button>
-      <button value="cancel" formnovalidate>Cancel</button>
-      <button value="save" class="primary">Save</button>
-    </div>
+    <p class="note" id="dlgInfo" style="margin:4px 2px 16px"></p>
+    <button value="forget" class="danger" formnovalidate>Remove this light</button>
   </form>
 </dialog>
 
