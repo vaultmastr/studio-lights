@@ -9,6 +9,7 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const DEFAULT_STATE = { on: true, mode: 'cct', bri: 50, cct: 5600, gm: 0, hue: 0, sat: 100 };
 
@@ -256,21 +257,27 @@ const wakeAll = () => {
   }
 };
 window.addEventListener('focus', wakeAll);
+// A laptop window sitting behind other windows still holds every light, and a held light is invisible
+// to the phone. Let go 15 s after the window loses focus (not while a picker or dialog is up).
+if (!IOS) window.addEventListener('blur', () => { clearTimeout(parkTimer); parkTimer = setTimeout(() => { if (!document.hasFocus() && !document.querySelector('dialog[open]')) parkAll(); }, 15000); });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) return wakeAll();
   clearTimeout(parkTimer); parkTimer = setTimeout(parkAll, 15000);
 });
 
+const NEEWER_NAMES = ['NEEWER', 'Neewer', 'NW', 'NWR', 'SL', 'NH-'];
 async function addBleLight(showAll = false, kind = 'neewer') {
   notice(showAll ? 'Opening the Bluetooth picker (all devices)…' : 'Opening the Bluetooth picker…');
   if (!navigator.bluetooth) return notice(noBleReason(), true);
   const sr = kind === 'smallrig';
   const optionalServices = [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy];
+  // Neewer lights are recognised by their advertised name (NEEWER-…, NW-…, NWR…, SL…, NH-…), the same way
+  // Neewer's own apps find them. Name-only filters: Bluefy shows nothing when a filter mixes in services
+  // a light doesn't advertise. SmallRig mesh lights advertise the mesh service, not a useful name.
   const filters = sr
-    ? [{ services: [SMALLRIG.prov] }, { services: [SMALLRIG.proxy] }, ...['SmallRig', 'SMALLRIG', 'Smallrig', 'SR', 'RC', 'RM', 'LQ', 'Leqi'].map((namePrefix) => ({ namePrefix }))]
-    : [{ namePrefix: 'NEEWER' }, { namePrefix: 'NW' }, { namePrefix: 'SL' }, { services: [NEEWER.service] }];
-  // iPhone Web Bluetooth browsers (Bluefy) often don't match lights by name, so list everything there.
-  if (/iPhone|iPad|iPod/.test(navigator.userAgent)) showAll = true;
+    ? (IOS ? [{ services: [SMALLRIG.prov] }, { services: [SMALLRIG.proxy] }]
+      : [{ services: [SMALLRIG.prov] }, { services: [SMALLRIG.proxy] }, ...['SmallRig', 'SMALLRIG', 'Smallrig', 'SR', 'RC', 'RM', 'LQ', 'Leqi'].map((namePrefix) => ({ namePrefix }))])
+    : NEEWER_NAMES.map((namePrefix) => ({ namePrefix }));
   let device;
   try {
     device = await pickDevice(showAll ? { acceptAllDevices: true, optionalServices } : { filters, optionalServices });
@@ -329,7 +336,7 @@ async function requestLogged(opts) {
 const BT_OFF = 'Bluetooth is off or Chrome is not allowed to use it. Turn Bluetooth on, and on a Mac allow Google Chrome in System Settings > Privacy & Security > Bluetooth, then quit and reopen Chrome.';
 function bleErrorText(e) {
   const m = e && e.message || String(e);
-  if (/cancel/i.test(m)) return 'No light picked. A light talks to one device at a time and hides from the others, so close this app on your other phone or laptop and close the Neewer and SmallGoGo apps, then try again.' + (/iPhone|iPad/.test(navigator.userAgent) ? ' Empty list? Settings > Privacy & Security > Bluetooth > turn Bluefy on.' : '');
+  if (/cancel/i.test(m)) return 'No light picked. If the list was empty, the light is connected to something else and has gone quiet: close Studio Lights on your Mac (or other phone) and the Neewer/SmallGoGo apps, switch the light off and on, then try again.';
   if (/adapter|not available|unavailable|powered/i.test(m)) return BT_OFF;
   if (/globally disabled|not allowed|permission|denied|blocked/i.test(m) || e.name === 'NotAllowedError' || e.name === 'SecurityError')
     return 'Chrome blocked Bluetooth for this page. Click the icon left of the address bar > Site settings > Bluetooth > Allow, and check chrome://settings/content/bluetoothDevices. On a Mac also allow Chrome in System Settings > Privacy & Security > Bluetooth.';
@@ -398,7 +405,8 @@ async function repickNext() {
   try {
     const optionalServices = [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy];
     // Bluefy can miss lights with name filters, so the iPhone gets the full list.
-    device = await pickDevice(/iPhone|iPad|iPod/.test(navigator.userAgent) ? { acceptAllDevices: true, optionalServices } : { filters, optionalServices });
+    const iosFilters = [...NEEWER_NAMES.map((namePrefix) => ({ namePrefix })), ...(left.some((l) => l.needsPick === 'sr') ? [{ services: [SMALLRIG.prov] }, { services: [SMALLRIG.proxy] }] : [])];
+    device = await pickDevice({ filters: IOS ? iosFilters : filters, optionalServices });
   } catch (e) { if (!/cancel/i.test(e.message)) notice(bleErrorText(e), true); return; }
   const ph = left.find((l) => l.devId === device.id) || left.find((l) => l.saved.bleName && l.saved.bleName === device.name)
     || left.find((l) => l.needsPick === (/smallrig|^RC[ -]?\d/i.test(device.name || '') ? 'sr' : 'ble')) || left[0];
