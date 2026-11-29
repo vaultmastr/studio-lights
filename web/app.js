@@ -49,7 +49,7 @@ class Light {
 const bleSaved = Object.fromEntries(Object.entries(store.get('sl.ble', {})).map(([k, v]) => [k.replace(/^ble:/, ''), v])); // deviceId -> { name, cfg, state }
 function saveBle() {
   const out = {};
-  for (const l of lights.values()) if (l instanceof BleNeewerLight) out[l.device.id] = { name: l.name, cfg: l.cfg, state: l.state };
+  for (const l of lights.values()) if (l instanceof BleNeewerLight) out[l.device.id] = { name: l.name, bleName: l.device.name || '', cfg: l.cfg, state: l.state };
   store.set('sl.ble', out);
 }
 
@@ -126,7 +126,7 @@ const mesh = () => (meshNet ||= new MeshNet(store));
 const srSaved = store.get('sl.sr', {}); // deviceId -> { name, state }
 function saveSr() {
   const out = {};
-  for (const l of lights.values()) if (l instanceof SmallRigLight) out[l.device.id] = { name: l.name, state: l.state };
+  for (const l of lights.values()) if (l instanceof SmallRigLight) out[l.device.id] = { name: l.name, bleName: l.device.name || '', state: l.state };
   store.set('sl.sr', out);
 }
 class SmallRigLight extends Light {
@@ -271,14 +271,14 @@ function bleErrorText(e) {
 
 // Brave and some Chrome builds forget Bluetooth permission when the page reloads unless this flag is on.
 const isBrave = !!navigator.brave;
-const BROWSER_FORGETS = `Your browser forgot this light when the page reloaded. Tap Reconnect and pick it. To stop this for good, open ${isBrave ? 'brave' : 'chrome'}://flags/#enable-web-bluetooth-new-permissions-backend, set it to Enabled and restart the browser.`;
+const FLAG_URL = `${isBrave ? 'brave' : 'chrome'}://flags/#enable-web-bluetooth-new-permissions-backend`;
 async function restoreBle() {
   // A saved light the browser can't hand back silently gets a card with a one-tap Reconnect
   // (it reopens the picker). Chrome and Brave hand them back when getDevices() is available.
   const placeholder = (devId, saved, kind) => {
     const ph = new Light((kind === 'sr' ? 'sr:' : 'ble:') + devId, saved.name || 'Bluetooth light');
     ph.state = { ...DEFAULT_STATE, ...saved.state }; ph.status = 'off'; ph.needsPick = kind; ph.editable = false;
-    ph.error = BROWSER_FORGETS;
+    ph.devId = devId; ph.saved = saved; ph.error = 'Tap “Reconnect lights” at the top.';
     ph.forget = () => { const m = kind === 'sr' ? srSaved : bleSaved; delete m[devId]; store.set(kind === 'sr' ? 'sl.sr' : 'sl.ble', m); lights.delete(ph.id); };
     lights.set(ph.id, ph); render(ph);
   };
@@ -294,6 +294,45 @@ async function restoreBle() {
   }
   for (const [id, saved] of Object.entries(bleSaved)) if (!seen.has(id)) placeholder(id, saved, 'ble');
   for (const [id, saved] of Object.entries(srSaved)) if (!seen.has(id)) placeholder(id, saved, 'sr');
+  updateRepick();
+}
+
+// ---------- re-pick lights the browser forgot ----------
+// Browsers allow one light per picker and one picker per tap, so this is one tap per light,
+// with the picker narrowed to the forgotten lights so each tap is pick-and-done.
+const forgotten = () => [...lights.values()].filter((l) => l.needsPick);
+function updateRepick() {
+  const left = forgotten(), bar = $('#repick');
+  bar.hidden = !left.length;
+  if (!left.length) return;
+  $('#repickMsg').textContent = left.length === 1
+    ? `The browser forgot ${left[0].name} when the page reloaded.`
+    : `The browser forgot ${left.length} lights when the page reloaded.`;
+  $('#repickBtn').textContent = left.length === 1 ? `Reconnect ${left[0].name}` : `Reconnect lights (${left.length} left)`;
+  $('#repickFlag').textContent = FLAG_URL;
+}
+async function repickNext() {
+  const left = forgotten(); if (!left.length) return updateRepick();
+  const names = [...new Set(left.map((l) => l.saved.bleName).filter(Boolean))];
+  const anyUnknown = left.some((l) => !l.saved.bleName);
+  const filters = [...names.map((name) => ({ name }))];
+  if (anyUnknown || !names.length) {
+    filters.push({ namePrefix: 'NEEWER' }, { namePrefix: 'NW' }, { namePrefix: 'SL' }, { services: [NEEWER.service] });
+    if (left.some((l) => l.needsPick === 'sr')) filters.push({ services: [SMALLRIG.prov] }, { services: [SMALLRIG.proxy] });
+  }
+  let device;
+  try {
+    device = await navigator.bluetooth.requestDevice({ filters, optionalServices: [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy] });
+  } catch (e) { if (!/cancel/i.test(e.message)) notice(bleErrorText(e), true); return; }
+  const ph = left.find((l) => l.devId === device.id) || left.find((l) => l.saved.bleName && l.saved.bleName === device.name)
+    || left.find((l) => l.needsPick === (/smallrig|^RC[ -]?\d/i.test(device.name || '') ? 'sr' : 'ble')) || left[0];
+  const isSr = ph.needsPick === 'sr', saved = ph.saved;
+  const bag = isSr ? srSaved : bleSaved;
+  delete bag[ph.devId]; bag[device.id] = saved;
+  lights.delete(ph.id); ph.el?.remove();
+  const l = isSr ? new SmallRigLight(device, saved) : new BleNeewerLight(device, saved);
+  lights.set(l.id, l); render(l); isSr ? saveSr() : saveBle(); l.connect();
+  updateRepick();
 }
 
 function noBleReason() {
@@ -448,13 +487,13 @@ function bindCard(l) {
   $('.gear', el).onclick = () => openSettings(l);
   $('.reconnectBtn', el).onclick = () => {
     if (l instanceof BleNeewerLight || l instanceof SmallRigLight) { l.tries = 0; l.fatal = false; return l.connect(); }
-    const kind = l.needsPick === 'sr' ? 'smallrig' : 'neewer';
-    l.forget(); l.el.remove(); lights.delete(l.id); addBleLight(false, kind); // pick again
+    repickNext(); // pick again
   };
 }
 function refreshEmpty() {
   const n = lights.size;
   $('#empty').hidden = n > 0; $('#master').hidden = n < 2;
+  updateRepick();
 }
 function renderHubs() {
   const bar = $('#hubBar');
@@ -668,6 +707,7 @@ function openHubDialog() {
 $('#openAdd').onclick = () => dlgAdd.showModal();
 $('#addBle').onclick = () => { dlgAdd.close(); addBleLight(); };
 $('#addBleAll').onclick = () => { dlgAdd.close(); addBleLight(true); };
+$('#repickBtn').onclick = () => repickNext();
 $('#addSr').onclick = () => { dlgAdd.close(); addBleLight(false, 'smallrig'); };
 $('#addHub').onclick = () => { dlgAdd.close(); openHubDialog(); };
 $('#openRaw').onclick = () => { dlgAdd.close(); $('#dlgRaw').showModal(); };
