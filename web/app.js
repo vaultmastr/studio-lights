@@ -100,7 +100,8 @@ class BleNeewerLight extends Light {
       while (this.pending && this.ctl) {
         const job = this.pending; this.pending = null;
         const s = this.state; const pkts = [];
-        if (job.power) pkts.push(...neewer.power(this.cfg, s.on));
+        // Always lead with power-on: a light put in standby from its own button ignores colour packets.
+        if (job.power || s.on) pkts.push(...neewer.power(this.cfg, s.on));
         if (s.on) pkts.push(...(s.mode === 'hsi' && this.cfg.rgb
           ? neewer.hsi(this.cfg, s.bri, s.hue, s.sat)
           : neewer.cct(this.cfg, s.bri, s.cct, s.gm)));
@@ -172,7 +173,7 @@ class SmallRigLight extends Light {
         const job = this.pending; this.pending = null; const s = this.state;
         if (!s.on) await this.link.sendLq(lq.power(false));
         else {
-          if (job.power) await this.link.sendLq(lq.power(true));
+          await this.link.sendLq(lq.power(true)); // also wakes a light put in standby by hand
           await this.link.sendLq(s.mode === 'hsi' ? lq.hsi(s.hue, s.sat, s.bri) : lq.cct(s.cct, s.bri, Math.round(s.gm / 5)));
         }
         await sleep(30);
@@ -268,13 +269,16 @@ function bleErrorText(e) {
   return 'Bluetooth error: ' + m;
 }
 
+// Brave and some Chrome builds forget Bluetooth permission when the page reloads unless this flag is on.
+const isBrave = !!navigator.brave;
+const BROWSER_FORGETS = `Your browser forgot this light when the page reloaded. Tap Reconnect and pick it. To stop this for good, open ${isBrave ? 'brave' : 'chrome'}://flags/#enable-web-bluetooth-new-permissions-backend, set it to Enabled and restart the browser.`;
 async function restoreBle() {
   // A saved light the browser can't hand back silently gets a card with a one-tap Reconnect
   // (it reopens the picker). Chrome and Brave hand them back when getDevices() is available.
   const placeholder = (devId, saved, kind) => {
     const ph = new Light((kind === 'sr' ? 'sr:' : 'ble:') + devId, saved.name || 'Bluetooth light');
     ph.state = { ...DEFAULT_STATE, ...saved.state }; ph.status = 'off'; ph.needsPick = kind; ph.editable = false;
-    ph.error = 'Tap Reconnect and pick this light once.';
+    ph.error = BROWSER_FORGETS;
     ph.forget = () => { const m = kind === 'sr' ? srSaved : bleSaved; delete m[devId]; store.set(kind === 'sr' ? 'sl.sr' : 'sl.ble', m); lights.delete(ph.id); };
     lights.set(ph.id, ph); render(ph);
   };
@@ -685,5 +689,9 @@ if (window.top !== window && !navigator.bluetooth && !lights.size && !hubs.size)
 
 // Offline: cache the app so it opens with no signal once installed.
 if ('serviceWorker' in navigator && window.top === window && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // When a new build installs, switch to it straight away instead of on the next visit.
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => r.update()).catch(() => {});
 }
