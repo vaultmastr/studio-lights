@@ -113,7 +113,7 @@ pre.log{background:#0b0b0c;border:1px solid var(--line);border-radius:10px;paddi
 </head>
 <body>
 <header>
-  <h1>Studio Lights <small id="build" style="font-size:11px;font-weight:500;opacity:.45;margin-left:6px">29 Nov · 7</small></h1>
+  <h1>Studio Lights <small id="build" style="font-size:11px;font-weight:500;opacity:.45;margin-left:6px">29 Nov · 8</small></h1>
   <button id="openAdd" class="primary">+ Add light</button>
 </header>
 <div id="hubBar"></div>
@@ -246,6 +246,7 @@ pre.log{background:#0b0b0c;border:1px solid var(--line);border-radius:10px;paddi
   <form method="dialog">
     <h2>Connect a hub</h2>
     <p class="hint">Join the <b>StudioLights</b> Wi-Fi first (password studiolights). Then the hub is <b>192.168.4.1</b> and converted RC60Bs are <b>192.168.4.51</b>, <b>.52</b> and so on. On studio Wi-Fi use <b>studiolights.local</b> and <b>rc60b-1.local</b>.</p>
+    <p class="hint">No hub yet? <a href="install.html" style="color:#ff9a70">Install it on an ESP32 from your browser</a>.</p>
     <div class="field">Address<input name="addr" id="hubAddr" placeholder="192.168.4.1" required></div>
     <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Connect</button></div>
   </form>

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Install the hub</title>
+<style>
+  :root{color-scheme:dark}
+  body{margin:0;background:#121314;color:#ece9e4;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  main{max-width:560px;margin:0 auto;padding:28px 16px 48px}
+  h1{font-size:24px;margin:0 0 6px} p{color:#b9b4ad;margin:0 0 14px}
+  ol{padding-left:20px;margin:18px 0} li{margin:0 0 12px}
+  b{color:#ece9e4} code{background:#1d1f21;border-radius:6px;padding:1px 6px}
+  .box{background:#1b1c1e;border:1px solid #2a2c2f;border-radius:14px;padding:18px;margin:18px 0}
+  esp-web-install-button button[slot=activate]{background:#ff7a45;color:#121314;border:0;border-radius:10px;padding:14px 20px;font-size:17px;font-weight:700;cursor:pointer}
+  .warn{color:#ffd9c2} a{color:#ff9a70}
+</style>
+<script type="module" src="https://unpkg.com/esp-web-tools@10.0.1/dist/web/install-button.js?module"></script>
+</head>
+<body>
+<main>
+  <h1>Install the Studio Lights hub</h1>
+  <p>Turns any ESP32 board into the hub. Your iPhone (or anything else) then controls the lights over the hub's own Wi-Fi, with no Bluetooth and no internet needed.</p>
+  <div class="box">
+    <ol>
+      <li>Open this page in <b>Chrome or Edge on your Mac</b> (Brave and Safari can't flash boards).</li>
+      <li>Plug the ESP32 into the Mac with a USB data cable.</li>
+      <li>Press the button below, pick the board's port (often "USB Serial" or "CP210x"), then <b>Install</b>. It takes about a minute.
+        <div style="margin-top:12px">
+          <esp-web-install-button manifest="firmware/hub/manifest.json">
+            <button slot="activate">Install hub on my ESP32</button>
+            <span slot="unsupported" class="warn">This browser can't flash boards. Open this page in Chrome or Edge on a computer.</span>
+            <span slot="not-allowed" class="warn">Flashing needs the https page. Open https://vaultmastr.github.io/studio-lights/install.html</span>
+          </esp-web-install-button>
+        </div>
+      </li>
+      <li>If no port shows up, hold the board's <b>BOOT</b> button while pressing Install. A Mac may also need the CP210x or CH340 USB driver.</li>
+    </ol>
+  </div>
+  <div class="box">
+    <b>Then on your iPhone</b>
+    <ol>
+      <li>Power the hub (any USB charger or power bank) near your lights. Close the Neewer app and this app on other devices, because each light takes one connection.</li>
+      <li>Join the Wi-Fi <b>StudioLights</b>, password <code>studiolights</code>.</li>
+      <li>Open <b>http://192.168.4.1</b> in Safari and tap Add to Home Screen. The hub finds your Neewers by itself.</li>
+    </ol>
+  </div>
+  <p>The SmallRig RC 60C can't go through the hub yet. It still pairs straight from Chrome or Brave on the Mac.</p>
+  <p><a href="./">Back to the app</a></p>
+</main>
+</body>
+</html>

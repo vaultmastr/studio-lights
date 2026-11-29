@@ -1,4 +1,5 @@
-# Publishes web/ to GitHub Pages on every push to main.
+# Builds the ESP32 hub firmware, then publishes web/ (plus the firmware and the browser
+# installer at /install.html) to GitHub Pages on every push to main.
 name: Deploy app to GitHub Pages
 on:
   push:
@@ -19,6 +20,49 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('firmware/hub/platformio.ini') }}
+      - name: Build hub firmware
+        id: fw
+        continue-on-error: true   # a firmware problem must never block the web app
+        run: |
+          pip install -q platformio
+          # The hub's filesystem is small: ship the app without the big icons, gzipped.
+          mkdir -p /tmp/hubdata && cp -r web/. /tmp/hubdata/
+          rm -f /tmp/hubdata/icon-512.png /tmp/hubdata/icon-192.png /tmp/hubdata/install.html
+          for f in /tmp/hubdata/*.js /tmp/hubdata/*.html /tmp/hubdata/*.svg /tmp/hubdata/*.webmanifest; do gzip -9 "$f"; done
+          du -sh /tmp/hubdata
+          cd firmware/hub
+          PLATFORMIO_DATA_DIR=/tmp/hubdata pio run
+          PLATFORMIO_DATA_DIR=/tmp/hubdata pio run -t buildfs
+          out=../../web/firmware/hub && mkdir -p $out
+          cp .pio/build/hub/bootloader.bin .pio/build/hub/partitions.bin .pio/build/hub/firmware.bin .pio/build/hub/littlefs.bin $out/
+          cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin $out/
+          fs_off=$(python3 -c "import csv;r=[x for x in csv.reader(open('$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/min_spiffs.csv')) if x and not x[0].startswith('#')];print([x[3].strip() for x in r if x[0].strip()=='spiffs'][0])")
+          echo "littlefs at $fs_off"
+          cat > $out/manifest.json <<JSON
+          {
+            "name": "Studio Lights hub",
+            "version": "${GITHUB_SHA::7}",
+            "new_install_prompt_erase": true,
+            "builds": [{
+              "chipFamily": "ESP32",
+              "parts": [
+                { "path": "bootloader.bin", "offset": 4096 },
+                { "path": "partitions.bin", "offset": 32768 },
+                { "path": "boot_app0.bin", "offset": 57344 },
+                { "path": "firmware.bin", "offset": 65536 },
+                { "path": "littlefs.bin", "offset": $((fs_off)) }
+              ]
+            }]
+          }
+          JSON
+          cat $out/manifest.json; ls -la $out
       - uses: actions/configure-pages@v5
         with:
           enablement: true
@@ -27,3 +71,6 @@ jobs:
           path: web
       - id: deployment
         uses: actions/deploy-pages@v4
+      - name: Fail the run if the firmware did not build
+        if: steps.fw.outcome == 'failure'
+        run: exit 1
