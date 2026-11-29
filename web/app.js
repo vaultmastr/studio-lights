@@ -5,6 +5,7 @@
 //   Demo:   pretend lights and a pretend hub, for trying every screen with no hardware.
 import { NEEWER, neewer, guessNeewer, MODEL_PRESETS, PROFILES, toHex, fromHex } from './protocols.js';
 import { SMALLRIG, MeshNet, SmallRigLink, lq, within, asError } from './smallrig.js';
+import { EFFECTS, FxRunner } from './fx.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const store = {
@@ -576,7 +577,8 @@ function addHub(addr) {
 const listeners = new Set();
 let changeT = 0;
 function changed() { if (changeT) return; changeT = setTimeout(() => { changeT = 0; for (const f of listeners) f(); }, 16); }
-const render = () => changed();
+let fxQuiet = false; // effect frames don't redraw the screen each time (it catches up a few times a second)
+const render = () => { if (!fxQuiet) changed(); };
 let current = null; // { msg, sticky, action: { label, run } }
 let noticeT;
 function notice(msg, sticky = false, action = null) {
@@ -729,6 +731,7 @@ function lightsByKey() {
 const controllable = (l) => l.editable && !l.needsPick && !l.cancelled;
 function snapshot() { const out = {}; for (const l of visible()) if (controllable(l)) out[keyOf(l)] = pick(l.state); return out; }
 function applyScene(sc) {
+  if (fxRun.running) fxStop(false);
   const by = lightsByKey();
   for (const [id, st] of Object.entries(sc.lights)) {
     const l = by.get(id); if (!l || !controllable(l)) continue;
@@ -898,6 +901,44 @@ const UI2 = (p) => {
   if ('tint' in p) out.gm = p.tint * 5;
   return out;
 };
+// ---------- effects (FX page) ----------
+const fxSaved = store.get('sl.fx', {});
+const fx = {
+  id: fxSaved.id || 'strobe',
+  only: new Set(fxSaved.only || []), // empty = every connected light
+  opts: { speed: 50, bri: 80, hue: 0, sat: 100, cct: 5600, useColour: false, ...(fxSaved.opts || {}) },
+  keep: null, // each light's state before the effect, put back on Stop
+};
+const saveFx = () => store.set('sl.fx', { id: fx.id, only: [...fx.only], opts: fx.opts });
+let fxPaint = 0, wakeLock = null;
+const fxRun = new FxRunner((id, st) => {
+  const l = get(id); if (!l || !controllable(l)) return;
+  fxQuiet = true; try { l.set(UI2(st)); } finally { fxQuiet = false; }
+}, () => { const now = Date.now(); if (now - fxPaint > 250) { fxPaint = now; changed(); } });
+const fxTargets = () => visible().filter((l) => controllable(l) && statusOf(l).k === 'ok' && (!fx.only.size || fx.only.has(keyOf(l))));
+function fxStart() {
+  const ls = fxTargets(); if (!ls.length) { notice('No connected lights for the effect.'); return; }
+  if (!fxRun.running) fx.keep = new Map(ls.map((l) => [l.id, pick(l.state)]));
+  else {
+    for (const l of ls) if (!fx.keep.has(l.id)) fx.keep.set(l.id, pick(l.state));
+    for (const [id, st] of [...fx.keep]) if (!ls.some((l) => l.id === id)) { const l = get(id); if (l && controllable(l)) l.set({ ...st }); fx.keep.delete(id); }
+  }
+  const e = EFFECTS.find((x) => x.id === fx.id) || EFFECTS[0];
+  fxRun.start(e, ls.map((l) => ({ id: l.id, rgb: !!l.caps.rgb, cctMin: l.caps.cctMin || 2700, cctMax: l.caps.cctMax || 6500 })), { ...fx.opts });
+  setLive(null);
+  try { navigator.wakeLock?.request('screen').then((w) => { wakeLock = w; }).catch(() => {}); } catch {}
+  changed();
+}
+function fxStop(restore = true) {
+  fxRun.stop();
+  if (restore && fx.keep) for (const [id, st] of fx.keep) { const l = get(id); if (l && controllable(l)) l.set({ ...st }); }
+  fx.keep = null;
+  try { wakeLock?.release(); } catch {} wakeLock = null;
+  changed();
+}
+// A light you change by hand leaves the effect (and keeps what you set).
+function fxRelease(id) { if (!fxRun.running) return; fxRun.lights = fxRun.lights.filter((x) => x.id !== id); fx.keep?.delete(id); if (!fxRun.lights.length) fxStop(false); }
+
 const svc = {
   onChange(f) { listeners.add(f); },
   get demo() { return demo; },
@@ -908,6 +949,7 @@ const svc = {
   count() { const v = visible(); return { ok: v.filter((l) => statusOf(l).k === 'ok').length, all: v.length }; },
   set(id, patch) {
     const l = get(id); if (!l || !controllable(l)) return;
+    fxRelease(id);
     if ('bri' in patch) delete l.trim;
     l.set(UI2(patch)); setLive(null);
   },
@@ -931,9 +973,25 @@ const svc = {
   answerFind(yes) { finding?.ask?.(yes); },
   // master
   get master() { return masterV; },
+  fx: {
+    list: EFFECTS.map(({ id, name, hint, colour }) => ({ id, name, hint, colour: !!colour })),
+    get id() { return fx.id; }, get opts() { return fx.opts; }, get running() { return fxRun.running; },
+    get running_id() { return fxRun.running ? fxRun.fx.id : null; },
+    has(key) { return !fx.only.size || fx.only.has(key); },
+    pick(id) { fx.id = id; saveFx(); if (fxRun.running) fxStart(); changed(); },
+    set(k, v) { fx.opts[k] = v; saveFx(); if (fxRun.running) fxRun.set({ [k]: v }); },
+    toggleLight(key) {
+      const all = visible().filter((l) => controllable(l) && statusOf(l).k === 'ok').map(keyOf);
+      if (!fx.only.size) all.forEach((k) => fx.only.add(k));
+      if (fx.only.has(key)) fx.only.delete(key); else fx.only.add(key);
+      if (all.every((k) => fx.only.has(k))) fx.only.clear();
+      saveFx(); if (fxRun.running) fxStart(); changed();
+    },
+    start: fxStart, stop: () => fxStop(true),
+  },
   setMaster,
   anyOn() { return visible().some((l) => statusOf(l).k === 'ok' && l.state.on); },
-  allOnOff() { const on = !this.anyOn(); for (const l of visible()) if (statusOf(l).k === 'ok') l.set({ on }); setLive(null); },
+  allOnOff() { if (fxRun.running) fxStop(false); const on = !this.anyOn(); for (const l of visible()) if (statusOf(l).k === 'ok') l.set({ on }); setLive(null); },
   // scenes
   scenes() { return scenes.map((s) => ({ name: s.name, lights: s.lights })); },
   get live() { return live; },

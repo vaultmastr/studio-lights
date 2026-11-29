@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Studio Lights">
 <meta name="theme-color" content="#07080C">
-<meta name="build" content="29 Nov · 24">
+<meta name="build" content="30 Nov · 25">
 <title>Studio Lights</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -96,6 +96,17 @@ body.t-day{--bg:#fff;--glass:#ECEEF3;--ctl:#fff;--line:rgba(11,12,16,.45);--trac
 .tile .pct{flex:0 0 66px}
 .tile .fix{width:100%}
 .hdr h1.wrap2{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;text-overflow:clip;overflow-wrap:anywhere}
+.fxg{flex:none;grid-template-columns:1fr 1fr;gap:10px}
+.fxc{border-radius:18px;padding:12px 14px;display:flex;flex-direction:column;gap:3px;text-align:left;min-height:76px}
+.fxc b{font-size:17px;display:flex;align-items:center;gap:6px}
+.fxc span{font-size:13px;line-height:17px;color:var(--mute)}
+.fxc.on{border:2px solid var(--sel)}
+.fxl{display:flex;flex-wrap:wrap;gap:8px}
+.fxlc{min-height:44px;padding:6px 12px;border-radius:14px;border:1px solid var(--line);background:var(--ctl);font-size:15px;font-weight:700;display:flex;align-items:center;gap:8px;text-align:left;opacity:.45}
+.fxlc.on{opacity:1;border:2px solid var(--sel)}
+.fxgo{display:flex;align-items:center;gap:6px;background:var(--acc);color:var(--onacc);min-width:112px;justify-content:center;font-size:17px}
+.fxgo.stop{background:var(--bad);color:var(--onsel)}
+.fxgo:disabled{opacity:.4}
 .mchip{width:18px;height:18px;border-radius:6px;border:2px solid rgba(255,255,255,.8);flex:none}
 .orb{width:46px;height:46px;flex:none;border-radius:16px;border:2px solid rgba(255,255,255,.75)}
 .orb.dim{opacity:.35}
@@ -117,7 +128,7 @@ body.t-day{--bg:#fff;--glass:#ECEEF3;--ctl:#fff;--line:rgba(11,12,16,.45);--trac
 .seg button{height:44px;border-radius:13px;font-size:16px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:8px;padding:0 14px}
 .seg button.on{background:var(--sel);color:var(--onsel);font-weight:700}
 .tabs{border-radius:24px;padding:6px;gap:6px}
-.tabs button{height:50px;border-radius:18px;font-size:15px}
+.tabs button{height:56px;border-radius:18px;font-size:12px;padding:0 4px;gap:2px;flex-direction:column}
 
 .scene{position:relative;border-radius:22px;padding:12px;display:flex;flex-direction:column;gap:10px;min-height:150px;text-align:left}
 .scene.live{border:2px solid var(--sel)}
@@ -163,7 +174,7 @@ body.lap #app{padding:20px 24px 62px;gap:16px}
 body.lap .sheet{left:50%;right:auto;bottom:50%;transform:translate(-50%,50%);width:440px;border-radius:30px;animation:none}
 body.lap .chips{flex-wrap:wrap}
 body.lap .scroll.bleed{margin:-10px -12px -30px;padding:10px 12px 30px}
-@media (max-height:720px){#app{gap:10px}.panel{padding:12px;gap:8px}.fr{min-height:44px}.fr.l{min-height:48px}.stepb{height:48px}.preb{height:44px}.bign{font-size:40px!important;line-height:40px!important}.ph .num{font-size:26px;line-height:28px}.seg button{height:40px}.tabs button{height:46px}}
+@media (max-height:720px){#app{gap:10px}.panel{padding:12px;gap:8px}.fr{min-height:44px}.fr.l{min-height:48px}.stepb{height:48px}.preb{height:44px}.bign{font-size:40px!important;line-height:40px!important}.ph .num{font-size:26px;line-height:28px}.seg button{height:40px}.tabs button{height:50px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
 button:disabled{opacity:.45;cursor:default}

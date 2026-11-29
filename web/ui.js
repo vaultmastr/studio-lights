@@ -76,6 +76,7 @@ const I = {
   panel: svg('<rect x="2.5" y="5" width="17" height="12" rx="2"/><path d="M7 8.5v5M11 8.5v5M15 8.5v5"/>', 26),
   cube: svg('<rect x="5" y="3" width="12" height="16" rx="2"/><circle cx="11" cy="11" r="3"/>', 26),
   chip: svg('<rect x="6" y="6" width="10" height="10" rx="1.5"/><path d="M9 2.5V6M13 2.5V6M9 16v3.5M13 16v3.5M2.5 9H6M2.5 13H6M16 9h3.5M16 13h3.5"/>', 26),
+  fx: svg('<path d="M12 2.5L5 12.5h5.5l-1 7 7-10h-5.5z"/>'),
   lock: svg('<rect x="5" y="10" width="12" height="8" rx="2"/><path d="M8 10V7.5a3 3 0 0 1 6 0V10"/>', 18),
 };
 
@@ -252,9 +253,31 @@ function sheet() {
     + ch('ESP32 Hub', 'Open the hub and look for its lights', I.chip, 'hub')
     + '<button class="sec" data-act="addClose">Cancel</button></section>';
 }
+// Effects: pick one, pick lights, set speed / brightness / colour, Start.
+function vFx() {
+  const f = svc.fx, e = f.list.find((x) => x.id === f.id) || f.list[0], live = LS.filter((l) => l.st.k === 'ok');
+  const n = live.filter((l) => f.has(l.key)).length, run = f.running;
+  let h = `<header class="hdr"><div class="tt"><h1>Effects</h1><span class="sub">${run ? `${esc((f.list.find((x) => x.id === f.running_id) || e).name)} on ${n} light${n === 1 ? '' : 's'}` : 'Pick one, then Start'}</span></div>`
+    + (run ? '<button class="tb fxgo stop" data-act="fxStop">Stop</button>' : `<button class="tb fxgo" data-act="fxStart"${n ? '' : ' disabled'}>${I.fx}Start</button>`) + '</header>';
+  h += '<div class="scroll bleed" style="gap:inherit">';
+  h += `<div class="grid fxg">${f.list.map((x) => { const on = x.id === f.id; return `<button class="fxc glass${on ? ' on' : ''}" data-act="fxPick" data-arg="${x.id}" aria-pressed="${on}"><b>${run && f.running_id === x.id ? '<i class="dot" style="color:var(--ok)"></i>' : ''}${esc(x.name)}</b><span>${esc(x.hint)}</span></button>`; }).join('')}</div>`;
+  h += `<section class="panel glass fit" style="flex:none"><div class="ph"><h2 class="lbl">Lights</h2><span class="sub">${n} of ${live.length}</span></div>`
+    + (live.length ? `<div class="fxl">${live.map((l) => { const on = f.has(l.key); return `<button class="fxlc${on ? ' on' : ''}" data-act="fxLight" data-arg="${esc(l.key)}" aria-pressed="${on}"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${esc(l.name)}</button>`; }).join('')}</div>` : '<p class="sub">No lights connected right now.</p>') + '</section>';
+  h += '<section class="panel glass fit" style="flex:none">'
+    + `<div class="ph"><h2 class="lbl">Speed</h2><span class="num" data-t="fxs"></span></div><div class="row fr">${fader('fxs', 'fill', 'Effect speed')}</div>`
+    + `<div class="ph"><h2 class="lbl">Brightness</h2><span class="num" data-t="fxb"></span></div><div class="row fr">${fader('fxb', 'fill', 'Effect brightness')}</div>`;
+  if (e.colour) {
+    const c = f.opts.useColour;
+    h += `<nav class="seg glass" aria-label="Effect colour"><button class="${c ? '' : 'on'}" data-act="fxCol" data-arg="0">White</button><button class="${c ? 'on' : ''}" data-act="fxCol" data-arg="1">Colour</button></nav>`
+      + (c ? `<div class="ph"><h2 class="lbl">Hue</h2><span class="num" data-t="fxh"></span></div><div class="row fr">${fader('fxh', 'grad', 'Effect hue')}</div>`
+           : `<div class="ph"><h2 class="lbl">Colour temperature</h2><span class="num" data-t="fxk"></span></div><div class="row fr">${fader('fxk', 'grad', 'Effect colour temperature')}</div>`);
+  }
+  h += '</section><p class="sub" style="flex:none;padding:0 4px">Keep this screen on while an effect runs. Stop puts every light back how it was.</p></div>';
+  return h;
+}
 function tabs(cls) {
-  const p = S.page === 'hub' || S.page === 'display' ? S.page : 'lights';
-  return `<nav class="seg glass ${cls}" aria-label="Sections">${[['lights', 'Lights', I.lights], ['hub', 'Hub', I.wifi], ['display', 'Display', I.scenes]].map((t) => `<button class="${p === t[0] ? 'on' : ''}" data-act="nav" data-arg="${t[0]}">${t[2]}${t[1]}</button>`).join('')}</nav>`;
+  const p = S.page === 'hub' || S.page === 'display' || S.page === 'fx' ? S.page : 'lights';
+  return `<nav class="seg glass ${cls}" aria-label="Sections">${[['lights', 'Lights', I.lights], ['fx', 'FX', I.fx], ['hub', 'Hub', I.wifi], ['display', 'Display', I.scenes]].map((t) => `<button class="${p === t[0] ? 'on' : ''}" data-act="nav" data-arg="${t[0]}">${t[2]}${t[1]}</button>`).join('')}</nav>`;
 }
 
 /* ---------- live bindings: faders and readouts follow the light without a full redraw ---------- */
@@ -281,8 +304,14 @@ function bind() {
     mswatch: () => css(rgbOf(M())),
   };
   TILEF();
+  const fo = svc.fx.opts, fset = (k) => (v) => { svc.fx.set(k, v); };
+  F.fxs = { min: 0, max: 100, step: 1, get: () => fo.speed, set: fset('speed') };
+  F.fxb = { min: 0, max: 100, step: 1, get: () => fo.bri, set: fset('bri') };
+  F.fxh = { min: 0, max: 360, step: 1, get: () => fo.hue, set: fset('hue') };
+  F.fxk = { min: 2700, max: 6500, step: 100, get: () => fo.cct, set: fset('cct') };
+  B.fxs = () => fo.speed + '%'; B.fxb = () => fo.bri + '%'; B.fxh = () => fo.hue + '°'; B.fxk = () => fo.cct + 'K';
 }
-const GRAD = { cct: 'linear-gradient(90deg,#FFA94D,#FFC078 13%,#FFDDB8 42%,#FFF4E8 76%,#E4EDFF)', tint: 'linear-gradient(90deg,#35C977,#3A3D43 50%,#E060C4)', hue: 'linear-gradient(90deg,#f00,#ff0 17%,#0f0 33%,#0ff 50%,#00f 67%,#f0f 83%,#f00)' };
+const GRAD = { fxh: 'linear-gradient(90deg,#f00,#ff0 17%,#0f0 33%,#0ff 50%,#00f 67%,#f0f 83%,#f00)', fxk: 'linear-gradient(90deg,#FFA94D,#FFC078 13%,#FFDDB8 42%,#FFF4E8 76%,#E4EDFF)', cct: 'linear-gradient(90deg,#FFA94D,#FFC078 13%,#FFDDB8 42%,#FFF4E8 76%,#E4EDFF)', tint: 'linear-gradient(90deg,#35C977,#3A3D43 50%,#E060C4)', hue: 'linear-gradient(90deg,#f00,#ff0 17%,#0f0 33%,#0ff 50%,#00f 67%,#f0f 83%,#f00)' };
 function sync() {
   app.querySelectorAll('[data-t]').forEach((e) => (e.textContent = B[e.dataset.t]()));
   app.querySelectorAll('[data-p]').forEach((e) => {
@@ -326,12 +355,13 @@ function render() {
   let h;
   if (isLap) {
     h = `<header class="hdr"><div class="tt"><h1>Studio Lights</h1><span class="sub">${subLine()}${svc.live ? ' · ' + esc(svc.live) + ' is live' : ''}</span></div>${ctrlSeg()}${tabs('')}<button class="tb glass" data-act="addOpen" style="display:flex;align-items:center;gap:8px">${I.plus}Add light</button></header><div class="split">`;
-    if (S.page === 'hub' || S.page === 'display') h += `<div class="col">${vHub(true)}</div><div class="col">${vDisplay()}</div>`;
+    if (S.page === 'fx') h += `<div class="col">${vFx()}</div><div class="col">${vList(null)}</div>`;
+    else if (S.page === 'hub' || S.page === 'display') h += `<div class="col">${vHub(true)}</div><div class="col">${vDisplay()}</div>`;
     else h += `<div class="col">${vList(inMaster() ? null : S.sel)}</div><div class="col">${LS.length ? (inMaster() ? vMaster(false) : S.page === 'lightset' ? vLightSet() : vLight(false)) : ''}</div>`;
     h += '</div>';
   } else {
-    const v = S.page === 'master' ? vMaster(true) : S.page === 'light' ? vLight(true) : S.page === 'lightset' ? vLightSet() : S.page === 'hub' ? vHub() : S.page === 'display' ? vDisplay() : vLights();
-    h = `<div class="col">${v}</div>${S.page === 'lights' || S.page === 'hub' || S.page === 'display' ? tabs('tabs') : ''}`;
+    const v = S.page === 'master' ? vMaster(true) : S.page === 'light' ? vLight(true) : S.page === 'lightset' ? vLightSet() : S.page === 'hub' ? vHub() : S.page === 'display' ? vDisplay() : S.page === 'fx' ? vFx() : vLights();
+    h = `<div class="col">${v}</div>${S.page === 'lights' || S.page === 'hub' || S.page === 'display' || S.page === 'fx' ? tabs('tabs') : ''}`;
   }
   // Update the screen in place: only the bits that changed are touched, so scrolling, focus and the
   // keyboard stay exactly where they are. A new page starts fresh (and at the top).
@@ -361,6 +391,10 @@ const A = {
   tintStep(d) { if (inMaster()) return setAll({ tint: Math.max(-10, Math.min(10, MS.tint + +d)) }); const l = cur(); if (l) svc.set(l.id, { tint: Math.max(-10, Math.min(10, l.tint + +d)) }); },
   mode(m) { if (inMaster()) return setAll({ mode: m }); svc.set(S.sel, { mode: m }); },
   cpreset(h) { if (inMaster()) return setAll({ mode: 'colour', hue: +h, sat: 100 }); svc.set(S.sel, { mode: 'colour', hue: +h, sat: 100 }); },
+  fxPick(id) { svc.fx.pick(id); },
+  fxLight(k) { svc.fx.toggleLight(k); },
+  fxCol(v) { svc.fx.set('useColour', v === '1'); },
+  fxStart() { svc.fx.start(); }, fxStop() { svc.fx.stop(); },
   openMaster() { S.page = 'master'; if (!lap()) history.pushState({ p: 'master' }, ''); },
   addOpen() { S.sheet = true; }, addClose() { S.sheet = false; },
   addPick(b) { S.sheet = false; if (b === 'hub') { S.page = 'hub'; return; } S.page = 'lights'; svc.add(b); },
