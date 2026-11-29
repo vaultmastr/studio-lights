@@ -226,9 +226,29 @@ function keepConnected(Cls) {
 }
 keepConnected(BleNeewerLight);
 keepConnected(SmallRigLight);
-const wakeAll = () => { for (const l of lights.values()) l.wake?.(); };
+// A light takes one Bluetooth connection at a time. When this app sits in the background,
+// let go of the lights after 15 s so another phone or laptop can pick them up, and take
+// them back as soon as the app is in front again.
+let parkTimer;
+function parkAll() {
+  for (const l of lights.values()) if (l.wake && l.wanted) {
+    l.parked = true; l.wanted = false; clearTimeout(l.retryT);
+    try { l.device.gatt.disconnect(); } catch {}
+    l.setStatus('off', 'Paused while the app is in the background.');
+  }
+}
+const wakeAll = () => {
+  clearTimeout(parkTimer);
+  for (const l of lights.values()) {
+    if (l.parked) { l.parked = false; l.wanted = true; }
+    l.wake?.();
+  }
+};
 window.addEventListener('focus', wakeAll);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeAll(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return wakeAll();
+  clearTimeout(parkTimer); parkTimer = setTimeout(parkAll, 15000);
+});
 
 async function addBleLight(showAll = false, kind = 'neewer') {
   notice(showAll ? 'Opening the Bluetooth picker (all devices)…' : 'Opening the Bluetooth picker…');
@@ -238,6 +258,8 @@ async function addBleLight(showAll = false, kind = 'neewer') {
   const filters = sr
     ? [{ services: [SMALLRIG.prov] }, { services: [SMALLRIG.proxy] }, ...['SmallRig', 'SMALLRIG', 'Smallrig', 'SR', 'RC', 'RM', 'LQ', 'Leqi'].map((namePrefix) => ({ namePrefix }))]
     : [{ namePrefix: 'NEEWER' }, { namePrefix: 'NW' }, { namePrefix: 'SL' }, { services: [NEEWER.service] }];
+  // iPhone Web Bluetooth browsers (Bluefy) often don't match lights by name, so list everything there.
+  if (/iPhone|iPad|iPod/.test(navigator.userAgent)) showAll = true;
   let device;
   try {
     device = await pickDevice(showAll ? { acceptAllDevices: true, optionalServices } : { filters, optionalServices });
@@ -709,6 +731,20 @@ function startDemo() {
 }
 
 // ---------- boot ----------
+if (/mesh=/.test(location.hash)) {
+  try {
+    mesh().importFrom(location.hash);
+    setTimeout(() => notice('Your SmallRig network is now on this device. Tap + Add light > SmallRig light and pick the light.', true), 0);
+  } catch (e) { setTimeout(() => notice('That SmallRig link did not work: ' + e.message, true), 0); }
+  history.replaceState(null, '', location.pathname + location.search);
+}
+async function shareMesh() {
+  const link = mesh().exportLink(location.origin + location.pathname);
+  dlgAdd.close();
+  try { if (navigator.share) { await navigator.share({ title: 'Studio Lights: SmallRig network', url: link }); return; } } catch (e) { if (e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(link); notice('Link copied. Send it to your other phone or laptop (AirDrop, Messages) and open it there. It contains the keys to your SmallRig lights, so only send it to yourself.', true); }
+  catch { prompt('Copy this link and open it on your other device:', link); }
+}
 window.addEventListener('unhandledrejection', (ev) => {
   const e = ev.reason; console.error(e);
   notice(`Something went wrong (${e?.name || 'Error'}): ${e?.message || e}. Send Claude a screenshot of this.`, true);
@@ -724,6 +760,8 @@ $('#openAdd').onclick = () => dlgAdd.showModal();
 $('#addBle').onclick = () => { dlgAdd.close(); addBleLight(); };
 $('#addBleAll').onclick = () => { dlgAdd.close(); addBleLight(true); };
 $('#repickBtn').onclick = () => repickNext();
+$('#shareMesh').onclick = () => shareMesh();
+$('#openAdd').addEventListener('click', () => { $('#shareMesh').hidden = !Object.keys(store.get('sl.mesh', {})?.nodes || {}).length; });
 $('#addSr').onclick = () => { dlgAdd.close(); addBleLight(false, 'smallrig'); };
 $('#addHub').onclick = () => { dlgAdd.close(); openHubDialog(); };
 $('#openRaw').onclick = () => { dlgAdd.close(); $('#dlgRaw').showModal(); };

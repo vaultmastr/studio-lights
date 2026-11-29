@@ -14,7 +14,6 @@ export const SMALLRIG = {
   proxy: S16(0x1828), proxyIn: S16(0x2add), proxyOut: S16(0x2ade),
 };
 const VENDOR_MODEL = [0xf6, 0x03, 0x00, 0x10]; // 0x100003F6, CID first, little-endian
-const PROVISIONER = 0x0001;
 const TTL = 5;
 const PREFIXES = [[0x24], [0xe4, 0xf6, 0x03]]; // SmallGoGo data opcode, then the 3-byte vendor form
 
@@ -37,6 +36,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rand = (n) => crypto.getRandomValues(new Uint8Array(n));
 const ZERO16 = new Uint8Array(16);
 // Older or iOS Web Bluetooth browsers may only have writeValue.
+const dvBytes = (v) => new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice();
 const writeNoResp = (c, v) => (c.writeValueWithoutResponse ? c.writeValueWithoutResponse(v) : c.writeValue(v));
 
 // ---------- AES primitives on WebCrypto ----------
@@ -172,8 +172,30 @@ export class MeshNet {
     const st = store.get('sl.mesh', null);
     this.st = st && st.netKey ? st : { netKey: hex(rand(16)), appKey: hex(rand(16)), iv: 0, seq: 0, next: 2, nodes: {} };
     // Skip ahead after a reload so a sequence number is never reused, even if the last save was lost.
-    this.st.seq += 64; this.save();
+    this.st.seq += 64; this.st.src ||= 0x0001; this.save();
     this.ready = this.derive();
+  }
+  get src() { return this.st.src; }
+  // Hand the network to another phone or laptop. The keys travel in the link's #fragment,
+  // which browsers never send to a server. Each device gets its own sender address, because
+  // lights ignore a sender whose sequence numbers go backwards.
+  exportLink(base) {
+    const { netKey, appKey, iv, next, nodes } = this.st;
+    const data = btoa(JSON.stringify({ netKey, appKey, iv, next, nodes })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return `${base}#mesh=${data}`;
+  }
+  importFrom(hash) {
+    const m = /mesh=([A-Za-z0-9_-]+)/.exec(hash || ''); if (!m) return false;
+    const got = JSON.parse(atob(m[1].replace(/-/g, '+').replace(/_/g, '/')));
+    if (!/^[0-9a-f]{32}$/.test(got.netKey) || !/^[0-9a-f]{32}$/.test(got.appKey)) throw new Error('That link is not a Studio Lights network.');
+    const same = got.netKey === this.st.netKey;
+    this.st = {
+      ...got, seq: same ? this.st.seq : 0,
+      src: same ? this.st.src : 0x7000 + (crypto.getRandomValues(new Uint16Array(1))[0] % 0x0f00),
+    };
+    this.save();
+    this.ready = this.derive();
+    return true;
   }
   async derive() {
     this.netKey = unhex(this.st.netKey); this.appKey = unhex(this.st.appKey);
@@ -188,7 +210,7 @@ export class MeshNet {
   dropNode(id) { delete this.st.nodes[id]; this.save(); }
 }
 
-const PAIRED_ELSEWHERE = 'This light is still paired to another app. Open SmallGoGo on your phone, delete this light there (or factory reset the light), then add it here again.';
+const PAIRED_ELSEWHERE = 'This light is paired somewhere else. If you paired it in this app on another device, open the app there and tap + Add light > Use SmallRig on another device, then open that link here. If it is still in SmallGoGo, delete it there (or factory reset the light) and add it again.';
 
 // One Bluetooth link to one SmallRig light. The light also acts as our mesh proxy.
 export class SmallRigLink {
@@ -197,17 +219,40 @@ export class SmallRigLink {
     this.inC = null; this.inbox = queue(); this.segs = new Map();
   }
   get node() { return this.net.node(this.device.id); }
+  // A light paired on another device has a different Bluetooth id here: ask each known light
+  // for its status through this proxy and adopt whichever answers.
+  async claimNode() {
+    for (const [id, n] of Object.entries(this.net.st.nodes)) {
+      if (!n.configured || n.elem == null) continue;
+      this.inbox.clear();
+      await this.sendAccess(n.elem, [...PREFIXES[n.prefix || 0], ...lq.status()], false);
+      const m = await this.inbox.shift(2000).catch(() => null);
+      if (m && m.akf && m.src >= n.addr && m.src < n.addr + n.elems) {
+        this.net.setNode(this.device.id, { ...n });
+        if (id !== this.device.id) this.net.dropNode(id);
+        return true;
+      }
+    }
+    return false;
+  }
 
   async connect() {
     await this.net.ready;
     let server = await this.device.gatt.connect();
-    const hasProv = await server.getPrimaryService(SMALLRIG.prov).then(() => true, () => false);
+    const hasProxy0 = await server.getPrimaryService(SMALLRIG.proxy).then(() => true, () => false);
+    // Prefer the proxy when the light already offers it: it is paired, maybe to us on another device.
+    const hasProv = !hasProxy0 && await server.getPrimaryService(SMALLRIG.prov).then(() => true, () => false);
     if (hasProv) {
       this.onStep('Pairing with the light…');
       await this.provision(server);
       server = await this.reconnectProxy();
     } else if (!this.node) {
       const hasProxy = await server.getPrimaryService(SMALLRIG.proxy).then(() => true, () => false);
+      if (hasProxy && Object.keys(this.net.st.nodes).length) {
+        this.onStep('Looking for this light in your network…');
+        await this.openProxy(server);
+        if (await this.claimNode()) return;
+      }
       try { this.device.gatt.disconnect(); } catch {}
       throw new Error(hasProxy ? PAIRED_ELSEWHERE : 'This is not a SmallRig mesh light (or it is the wrong device). If it is the SmallRig, open + Add light > BLE explorer, connect to it and send Claude a screenshot.');
     }
@@ -237,13 +282,17 @@ export class SmallRigLink {
     const outC = await svc.getCharacteristic(SMALLRIG.provOut);
     const q = queue(), feed = reassembler();
     outC.addEventListener('characteristicvaluechanged', (e) => {
-      const m = feed(new Uint8Array(e.target.value.buffer.slice(0)));
+      const m = feed(dvBytes(e.target.value));
       if (m && m.type === 3) q.push(m.data);
     });
     await outC.startNotifications();
-    const send = async (type, params) => { for (const p of proxyPdus(3, cat([type], params))) await writeNoResp(inC, p); };
+    const STEP = ['invite', 'capabilities', 'start', 'public key', 'input', 'confirmation', 'random', 'keys', 'complete'];
+    const send = async (type, params) => {
+      try { for (const p of proxyPdus(3, cat([type], params))) await writeNoResp(inC, p); }
+      catch (e) { throw new Error(`Pairing failed sending ${STEP[type]}: ${e.name} ${e.message}`); }
+    };
     const recv = async (type) => {
-      const d = await q.shift(15000).catch(() => { throw new Error('The light stopped answering while pairing. Move closer and try again.'); });
+      const d = await q.shift(15000).catch(() => { throw new Error(`Pairing failed: the light stopped answering (waiting for ${STEP[type]}). Turn the light off and on, move closer, and try again.`); });
       if (d[0] === 0x09) throw new Error(`The light refused pairing (error ${d[1]}). Reset it and try again.`);
       if (d[0] !== type) throw new Error(`Pairing: unexpected reply ${d[0]} (wanted ${type})`);
       return d.subarray(1);
@@ -288,7 +337,7 @@ export class SmallRigLink {
     const outC = await svc.getCharacteristic(SMALLRIG.proxyOut);
     const feed = reassembler();
     outC.addEventListener('characteristicvaluechanged', (e) => {
-      const m = feed(new Uint8Array(e.target.value.buffer.slice(0)));
+      const m = feed(dvBytes(e.target.value));
       if (m && m.type === 0) this.onNetwork(m.data).catch(() => {});
     });
     await outC.startNotifications();
@@ -301,12 +350,12 @@ export class SmallRigLink {
   async sendNet({ ctl, ttl, dst, transport, seq = this.net.nextSeq(), proxy = false }) {
     const n = this.net, iv = n.st.iv;
     const nonce = proxy
-      ? cat([0x03, 0x00], be24(seq), be16(PROVISIONER), [0, 0], be32(iv))
-      : cat([0x00, (ctl << 7) | ttl], be24(seq), be16(PROVISIONER), [0, 0], be32(iv));
+      ? cat([0x03, 0x00], be24(seq), be16(n.src), [0, 0], be32(iv))
+      : cat([0x00, (ctl << 7) | ttl], be24(seq), be16(n.src), [0, 0], be32(iv));
     const { ct, mic } = await ccmEncrypt(n.enc, nonce, cat(be16(dst), transport), ctl ? 8 : 4);
     const enc = cat(ct, mic);
     const pecb = await aes(n.priv, cat([0, 0, 0, 0, 0], be32(iv), enc.subarray(0, 7)));
-    const hdr = xor(new Uint8Array([(ctl << 7) | ttl, ...be24(seq), ...be16(PROVISIONER)]), pecb);
+    const hdr = xor(new Uint8Array([(ctl << 7) | ttl, ...be24(seq), ...be16(n.src)]), pecb);
     const pdu = cat([((iv & 1) << 7) | n.nid], hdr, enc);
     await this.write(proxyPdus(proxy ? 2 : 0, pdu));
   }
@@ -315,7 +364,7 @@ export class SmallRigLink {
     const n = this.net, seq = n.nextSeq();
     const key = useDevKey ? unhex(this.node.devKey) : n.appKey;
     const akf = useDevKey ? 0 : 1, aid = useDevKey ? 0 : n.aid;
-    const nonce = cat([useDevKey ? 0x02 : 0x01, 0x00], be24(seq), be16(PROVISIONER), be16(dst), be32(n.st.iv));
+    const nonce = cat([useDevKey ? 0x02 : 0x01, 0x00], be24(seq), be16(n.src), be16(dst), be32(n.st.iv));
     const { ct, mic } = await ccmEncrypt(key, nonce, Uint8Array.from(access), 4);
     const upper = cat(ct, mic);
     if (upper.length <= 15) return this.sendNet({ ctl: 0, ttl: TTL, dst, transport: cat([(akf << 6) | aid], upper), seq });
@@ -337,7 +386,7 @@ export class SmallRigLink {
     const nonce = cat([0x00, hdr[0]], hdr.subarray(1, 6), [0, 0], be32(iv));
     const plain = await ccmDecrypt(n.enc, nonce, enc.subarray(0, enc.length - micLen), enc.subarray(enc.length - micLen), micLen);
     const dst = (plain[0] << 8) | plain[1], tp = plain.subarray(2);
-    if (ctl || dst !== PROVISIONER) return;
+    if (ctl || dst !== n.src) return;
     let akf = (tp[0] >> 6) & 1, upper, seqAuth = seq;
     if (tp[0] & 0x80) {
       const seqZero = ((tp[1] & 0x7f) << 6) | (tp[2] >> 2), segO = ((tp[2] & 3) << 3) | (tp[3] >> 5), segN = tp[3] & 0x1f;
