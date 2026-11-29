@@ -76,7 +76,7 @@ function tile(l, sel) {
     ? `<div class="pct"><b>${on ? l.bri + '%' : 'OFF'}</b><span>${modeText(l)}</span></div>${tog('toggle', l.id, on, l.name + ' on or off')}`
     : l.st.fix ? `<button class="fix${l.st.quiet ? ' q' : ''}" data-act="fix" data-arg="${l.id}">${esc(l.st.fix)}</button>` : '';
   const sub = l.model ? `${esc(l.model)} · ${esc(l.brand)}` : esc(l.brand);
-  return `<div class="tile glass${sel ? ' sel' : ''}" style="--tag:${l.tag};--tintc:${hexA(l.tag, 0.26)}">`
+  return `<div class="tile glass${sel ? ' sel' : ''}" style="--tintc:${hexA(l.tag, 0.30)};--tagb:${hexA(l.tag, 0.75)}">`
     + `<button class="tmain" data-act="open" data-arg="${l.id}" aria-label="Open ${esc(l.name)}"><span class="orb${on ? '' : ' dim'}" style="background:${css(c)}${on ? ';box-shadow:0 0 22px ' + css(c, 0.75) : ''}"></span>`
     + `<span class="tx"><span class="row" style="align-items:center;gap:7px"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${live ? sigBars(l.sig) : ''}</span><b>${esc(l.name)}</b>${live ? `<span class="sub" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${sub}</span>` : stat(l)}</span></button>${right}</div>`;
 }
