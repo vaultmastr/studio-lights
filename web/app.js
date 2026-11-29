@@ -2,7 +2,7 @@
 //   1. Direct: Web Bluetooth from Chrome/Edge (desktop, Android). No extra hardware.
 //   2. Hub: WebSocket to an ESP32 hub (holds the BLE links) or an RC60B Wi-Fi node.
 import { NEEWER, neewer, guessNeewer, MODEL_PRESETS, PROFILES, toHex, fromHex } from './protocols.js';
-import { SMALLRIG, MeshNet, SmallRigLink, lq, within } from './smallrig.js';
+import { SMALLRIG, MeshNet, SmallRigLink, lq, within, asError } from './smallrig.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const store = {
@@ -42,7 +42,10 @@ class Light {
   }
   push() {}
   forget() {}
-  setStatus(status, error = '') { this.status = status; this.error = error; render(this); }
+  setStatus(status, error = '') {
+    if (status !== this.status || error !== this.error) blog(`${this.name}: ${status}${error ? ' · ' + error : ''}`);
+    this.status = status; this.error = error; render(this);
+  }
 }
 
 // ---------- direct Web Bluetooth (Neewer) ----------
@@ -114,7 +117,7 @@ class BleNeewerLight extends Light {
       }
     } catch (e) {
       if (!this.device.gatt.connected) { this.ctl = null; this.pending = { power: true }; this.reconnectSoon(); }
-      else this.setStatus('ok', e.message);
+      else this.setStatus('ok', asError(e).message);
     } finally { this.writing = false; }
   }
   forget() { this.wanted = false; clearTimeout(this.retryT); try { this.device.gatt.disconnect(); } catch {} lights.delete(this.id); saveBle(); }
@@ -188,7 +191,7 @@ class SmallRigLight extends Light {
       if (this.error) this.setStatus('ok');
     } catch (e) {
       if (!this.device.gatt.connected) { this.link = null; this.pending = { power: true }; this.reconnectSoon(); }
-      else this.setStatus('ok', e.message);
+      else this.setStatus('ok', asError(e).message);
     } finally { this.writing = false; }
   }
   forget() { this.wanted = false; clearTimeout(this.retryT); try { this.device.gatt.disconnect(); } catch {} lights.delete(this.id); saveSr(); }
@@ -279,7 +282,8 @@ async function addBleLight(showAll = false, kind = 'neewer') {
       ? 'SmallRig not in the list? A SmallRig light hides while a phone is connected to it. Close SmallGoGo and turn Bluetooth off on your phone, then try again. Or show every device and pick it there.'
       : bleErrorText(e);
     return notice(msg, true, /cancel/i.test(e.message) && !showAll
-      ? { label: 'Light not in the list? Show every Bluetooth device', run: () => addBleLight(true, kind) } : null);
+      ? { label: 'Light not in the list? Show every Bluetooth device', run: () => addBleLight(true, kind) }
+      : { label: 'Open Bluetooth check', run: () => { fillDiag(); $('#dlgDiag').showModal(); } });
   }
   try {
     const isSr = sr || /smallrig|^RC[ -]?\d/i.test(device.name || '');
@@ -297,11 +301,28 @@ async function addBleLight(showAll = false, kind = 'neewer') {
 // Some Web Bluetooth browsers (Bluefy on iPhone among them) reject filter shapes Chrome accepts.
 // If the picker refuses our filters, open it with every device instead of failing.
 async function pickDevice(opts) {
-  try { return await navigator.bluetooth.requestDevice(opts); }
+  try { return await requestLogged(opts); }
   catch (e) {
     if (opts.acceptAllDevices || !(e.name === 'TypeError' || /filter|invalid|not supported|unsupported/i.test(e.message || ''))) throw e;
     console.warn('Picker refused filters, showing all devices', e);
-    return navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: opts.optionalServices });
+    return requestLogged({ acceptAllDevices: true, optionalServices: opts.optionalServices });
+  }
+}
+// Every Bluetooth step goes in a log the Bluetooth check screen shows, so one screenshot explains a problem.
+const btLog = [];
+function blog(msg) { btLog.push(`${new Date().toLocaleTimeString()} ${msg}`); if (btLog.length > 60) btLog.shift(); if ($('#dlgDiag')?.open) fillDiag(); }
+const short = (o) => JSON.stringify(o, (k, v) => (typeof v === 'string' && v.length > 20 && /^0000/.test(v) ? v.slice(4, 8) : v));
+async function requestLogged(opts) {
+  const t = performance.now();
+  blog('picker ' + short(opts));
+  try {
+    const d = await navigator.bluetooth.requestDevice(opts);
+    blog(`picked "${d.name || '(no name)'}" id ${String(d.id).slice(0, 10)} after ${Math.round(performance.now() - t)} ms`);
+    return d;
+  } catch (e0) {
+    const e = asError(e0);
+    blog(`picker error ${e.name}: ${e.message} after ${Math.round(performance.now() - t)} ms`);
+    throw e;
   }
 }
 
@@ -375,7 +396,9 @@ async function repickNext() {
   }
   let device;
   try {
-    device = await pickDevice({ filters, optionalServices: [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy] });
+    const optionalServices = [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy];
+    // Bluefy can miss lights with name filters, so the iPhone gets the full list.
+    device = await pickDevice(/iPhone|iPad|iPod/.test(navigator.userAgent) ? { acceptAllDevices: true, optionalServices } : { filters, optionalServices });
   } catch (e) { if (!/cancel/i.test(e.message)) notice(bleErrorText(e), true); return; }
   const ph = left.find((l) => l.devId === device.id) || left.find((l) => l.saved.bleName && l.saved.bleName === device.name)
     || left.find((l) => l.needsPick === (/smallrig|^RC[ -]?\d/i.test(device.name || '') ? 'sr' : 'ble')) || left[0];
@@ -754,8 +777,10 @@ $('#mChips').onclick = (e) => {
 };
 
 // ---------- raw BLE explorer ----------
+// Full 128-bit strings only: Bluefy rejects the short numeric form Chrome accepts.
+const U16 = (n) => `0000${n.toString(16).padStart(4, '0')}-0000-1000-8000-00805f9b34fb`;
 const COMMON_SERVICES = [
-  NEEWER.service, 0xffe0, 0xfff0, 0xffd0, 0xffc0, 0xffb0, 0xff00, 0xfee7, 0xae00, 0x1910, 0xfe59,
+  NEEWER.service, ...[0xffe0, 0xfff0, 0xffd0, 0xffc0, 0xffb0, 0xff00, 0xfee7, 0xae00, 0x1910, 0xfe59, 0x1827, 0x1828].map(U16),
   '6e400001-b5a3-f393-e0a9-e50e24dcca9e', '0000cdd0-0000-1000-8000-00805f9b0131', '0003cdd0-0000-1000-8000-00805f9b0131',
 ];
 let rawDev = null; const rawLines = [];
@@ -766,9 +791,9 @@ $('#rawDisconnect').onclick = () => { try { rawDev?.gatt.disconnect(); } catch {
 $('#rawConnect').onclick = async () => {
   if (!navigator.bluetooth) return rawLog(noBleReason());
   const extra = $('#rawSvc').value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
-    .map((s) => (/^[0-9a-f]{4}$/.test(s) ? parseInt(s, 16) : s));
+    .map((s) => (/^[0-9a-f]{4}$/.test(s) ? U16(parseInt(s, 16)) : s));
   try {
-    rawDev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [...COMMON_SERVICES, ...extra] });
+    rawDev = await requestLogged({ acceptAllDevices: true, optionalServices: [...COMMON_SERVICES, ...extra] });
     rawLog(`Device: ${rawDev.name || '(no name)'}  id=${rawDev.id}`);
     rawDev.addEventListener('gattserverdisconnected', () => rawLog('Disconnected'));
     const server = await rawDev.gatt.connect();
@@ -836,6 +861,49 @@ function startDemo() {
   notice('Demo mode: these lights are pretend. Add your real ones with +.');
 }
 
+// ---------- Bluetooth check (diagnostics) ----------
+async function fillDiag() {
+  const bt = navigator.bluetooth, has = (o, k) => (o && k in o ? 'yes' : 'no');
+  const P = (n) => globalThis[n]?.prototype;
+  let avail = 'n/a', devs = 'n/a';
+  try { if (bt?.getAvailability) avail = String(await within(3000, bt.getAvailability(), 'getAvailability')); } catch (e) { avail = 'error ' + e.message; }
+  try { if (bt?.getDevices) { const d = await within(3000, bt.getDevices(), 'getDevices'); devs = `${d.length} ${d.map((x) => x.name || '?').join(', ')}`; } } catch (e) { devs = 'error ' + e.message; }
+  const rows = [
+    ['Build', $('#build').textContent],
+    ['Browser', navigator.userAgent],
+    ['Page', `${location.protocol}//${location.host} · secure ${window.isSecureContext}`],
+    ['Bluetooth API', bt ? 'yes' : 'NO'],
+    ['requestDevice', has(bt, 'requestDevice')], ['getAvailability', has(bt, 'getAvailability') + ' → ' + avail],
+    ['getDevices', has(bt, 'getDevices') + ' → ' + devs],
+    ['watchAdvertisements', has(P('BluetoothDevice'), 'watchAdvertisements')],
+    ['writeWithoutResponse', has(P('BluetoothRemoteGATTCharacteristic'), 'writeValueWithoutResponse')],
+    ['Saved', `${Object.keys(bleSaved).length} Neewer, ${Object.keys(srSaved).length} SmallRig, ${Object.keys(store.get('sl.mesh', {})?.nodes || {}).length} mesh`],
+    ['Lights', [...lights.values()].map((l) => `${l.name}: ${l.status}${l.error ? ' (' + l.error + ')' : ''}`).join(' | ') || 'none'],
+  ];
+  $('#diagTable').innerHTML = '';
+  for (const [k, v] of rows) { const r = document.createElement('div'); r.innerHTML = '<b></b> <span></span>'; r.firstChild.textContent = k; r.lastChild.textContent = v; $('#diagTable').append(r); }
+  $('#diagLog').textContent = btLog.slice().reverse().join('\n') || '(nothing yet)';
+}
+function openDiag() { dlgAdd.close(); fillDiag(); $('#dlgDiag').showModal(); }
+$('#diagAll').onclick = async () => {
+  try { const d = await pickDevice({ acceptAllDevices: true, optionalServices: [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy] });
+    blog('connecting to test device…');
+    const srv = await within(15000, d.gatt.connect(), 'Connecting');
+    const found = [];
+    for (const [n, u] of [['Neewer', NEEWER.service], ['SmallRig unpaired', SMALLRIG.prov], ['SmallRig paired', SMALLRIG.proxy]]) {
+      if (await within(8000, srv.getPrimaryService(u), 'service').then(() => true, () => false)) found.push(n);
+    }
+    blog(`test device "${d.name || '?'}" connected, services: ${found.join(', ') || 'none of ours'}`);
+    if (!lights.has('ble:' + d.id) && !lights.has('sr:' + d.id)) d.gatt.disconnect();
+  } catch (e) { blog(`test failed ${e.name}: ${e.message}`); }
+  fillDiag();
+};
+$('#diagCopy').onclick = async () => {
+  const txt = [...document.querySelectorAll('#diagTable div')].map((r) => r.innerText).join('\n') + '\n\n' + $('#diagLog').textContent;
+  try { await navigator.clipboard.writeText(txt); $('#diagCopy').textContent = 'Copied'; } catch { prompt('Copy this:', txt); }
+};
+$('#openDiag').onclick = openDiag;
+
 // ---------- boot ----------
 if (/mesh=/.test(location.hash)) {
   try {
@@ -882,7 +950,8 @@ if (!navigator.bluetooth) {
 const servedByHub = location.protocol === 'http:' && !/^(localhost|127\.|\[::1\])/.test(location.hostname);
 for (const a of store.get('sl.hubs', [])) addHub(a);
 if (servedByHub) addHub(location.host);
-restoreBle().catch((e) => console.warn('restore', e));
+blog(`start · Bluetooth API ${navigator.bluetooth ? 'yes' : 'NO'} · ${navigator.userAgent.slice(0, 80)}`);
+restoreBle().catch((e) => { console.warn('restore', e); blog('restore failed ' + e.message); });
 refreshEmpty();
 // Embedded preview (no Bluetooth, nothing saved): show demo lights so there's something to try.
 if (window.top !== window && !navigator.bluetooth && !lights.size && !hubs.size) startDemo();

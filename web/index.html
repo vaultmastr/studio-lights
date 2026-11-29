@@ -136,6 +136,7 @@ summary{cursor:pointer;color:var(--mut);font-weight:600;font-size:14px;min-heigh
 .hint{font-size:13px;color:var(--mut)}
 .sheetHd{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
 .sheetHd button{background:none;color:var(--acc);padding:0 4px}
+.diag{font-size:13px;line-height:1.35;display:grid;gap:4px}.diag div{overflow-wrap:anywhere}.diag b{color:var(--mut);font-weight:600}
 pre.log{background:#0b0b0c;border:1px solid var(--line);border-radius:10px;padding:8px;height:170px;overflow:auto;font:12px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0}
 .chars{font:12px ui-monospace,Menlo,monospace;max-height:240px;overflow:auto}
 .chars .c{padding:6px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
@@ -171,7 +172,7 @@ pre.log{background:#0b0b0c;border:1px solid var(--line);border-radius:10px;paddi
 <div class="app">
 <section id="listPane">
   <header class="hd">
-    <h1>Lights <span id="build">29 Nov · 10</span></h1>
+    <h1>Lights <span id="build">29 Nov · 11</span></h1>
     <button id="openAdd" class="plus" aria-label="Add a light">+</button>
   </header>
   <div id="hubBar"></div>
@@ -252,7 +253,18 @@ pre.log{background:#0b0b0c;border:1px solid var(--line);border-radius:10px;paddi
   <p class="note center" style="margin:8px 0 0">Light not in the list? <button class="linkish" id="addBleAll">Show every Bluetooth device</button></p>
   <p class="note center" style="margin:0"><button class="linkish" id="shareMesh" hidden>Use my SmallRig on another phone or laptop</button></p>
   <p class="note center" id="bleWhy" hidden></p>
-  <div class="actions"><button id="openRaw" class="left linkish" style="color:var(--mut)">BLE explorer</button><button onclick="this.closest('dialog').close()">Close</button></div>
+  <div class="actions"><button id="openDiag" class="left linkish">Bluetooth check</button><button id="openRaw" class="linkish" style="color:var(--mut)">BLE explorer</button><button onclick="this.closest('dialog').close()">Close</button></div>
+</dialog>
+
+<dialog id="dlgDiag">
+  <div class="grab"></div>
+  <h2 tabindex="-1" autofocus>Bluetooth check</h2>
+  <p class="note" style="margin:0 2px 10px">Screenshot this whole screen and send it to Claude.</p>
+  <div id="diagTable" class="diag"></div>
+  <div class="actions" style="justify-content:flex-start"><button id="diagAll" class="acc">Test: pick any device</button><button id="diagCopy">Copy report</button></div>
+  <div class="lbl" style="margin-top:12px">Log, newest first</div>
+  <pre class="log" id="diagLog" style="height:220px"></pre>
+  <div class="actions"><button onclick="this.closest('dialog').close()">Close</button></div>
 </dialog>
 
 <dialog id="dlgLight">

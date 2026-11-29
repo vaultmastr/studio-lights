@@ -41,7 +41,12 @@ const writeNoResp = (c, v) => (c.writeValueWithoutResponse ? c.writeValueWithout
 // Bluetooth calls can hang forever on a light that drops out mid-way (seen on iOS and macOS).
 // Every GATT step gets a deadline so the app always moves on and says what happened.
 export function within(ms, p, what) {
-  let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${what} took too long`)), ms); })]).finally(() => clearTimeout(t));
+  let t; return Promise.race([Promise.resolve(p).catch((e) => { throw asError(e); }), new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${what} took too long`)), ms); })]).finally(() => clearTimeout(t));
+}
+// Bluefy (iPhone) sometimes rejects with a bare number or string instead of an Error.
+export function asError(e) {
+  if (e instanceof Error || (e && typeof e.message === 'string')) return e;
+  const x = new Error(`Bluetooth said "${String(e)}"`); x.name = 'BluefyError'; return x;
 }
 const hasService = (server, uuid) => within(8000, server.getPrimaryService(uuid), 'Reading the light').then(() => true, () => false);
 
