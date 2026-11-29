@@ -289,7 +289,7 @@ async function addBleLight(showAll = false, kind = 'neewer') {
     // "Show all" on iPhone means every device that has a name: Bluefy lists nameless devices as long codes
     // nobody can tell apart. One filter per possible first character matches any name at all.
     device = await pickDevice(showAll
-      ? (IOS ? { filters: NAMED.map((namePrefix) => ({ namePrefix })), optionalServices } : { acceptAllDevices: true, optionalServices })
+      ? (IOS ? { filters: [...NAMED.map((namePrefix) => ({ namePrefix })), ...optionalServices.map((u) => ({ services: [u] }))], optionalServices } : { acceptAllDevices: true, optionalServices })
       : { filters, optionalServices });
   } catch (e) {
     // Ask after the fact: awaiting before requestDevice can use up the click that Chrome requires.
@@ -909,7 +909,8 @@ async function fillDiag() {
 }
 function openDiag() { dlgAdd.close(); fillDiag(); $('#dlgDiag').showModal(); }
 $('#diagAll').onclick = async () => {
-  try { const d = await pickDevice({ acceptAllDevices: true, optionalServices: [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy] });
+  const optionalServices = [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy];
+  try { const d = await pickDevice(IOS ? { filters: [...NAMED.map((namePrefix) => ({ namePrefix })), ...optionalServices.map((u) => ({ services: [u] }))], optionalServices } : { acceptAllDevices: true, optionalServices });
     blog('connecting to test device…');
     const srv = await within(15000, d.gatt.connect(), 'Connecting');
     const found = [];
@@ -919,6 +920,25 @@ $('#diagAll').onclick = async () => {
     blog(`test device "${d.name || '?'}" connected, services: ${found.join(', ') || 'none of ours'}`);
     if (!lights.has('ble:' + d.id) && !lights.has('sr:' + d.id)) d.gatt.disconnect();
   } catch (e) { blog(`test failed ${e.name}: ${e.message}`); }
+  fillDiag();
+};
+// Where the browser can scan (requestLEScan), list every advertisement with what it carries:
+// shows directly whether the Neewer is on air and under which name and services.
+$('#diagScan').hidden = !navigator.bluetooth?.requestLEScan;
+$('#diagScan').onclick = async () => {
+  const seen = new Map();
+  try {
+    const scan = await navigator.bluetooth.requestLEScan({ acceptAllAdvertisements: true, keepRepeatedDevices: true });
+    blog('scanning for 10 s…');
+    const on = (ev) => {
+      const k = ev.device?.id || ev.name; const prev = seen.get(k);
+      seen.set(k, { name: ev.name || ev.device?.name || prev?.name || '', rssi: ev.rssi, uuids: (ev.uuids || []).map((u) => String(u).slice(4, 8)).join(' '), mfr: [...(ev.manufacturerData?.keys?.() || [])].map((x) => x.toString(16)).join(' ') });
+    };
+    navigator.bluetooth.addEventListener('advertisementreceived', on);
+    await sleep(10000); scan.stop(); navigator.bluetooth.removeEventListener('advertisementreceived', on);
+    const rows = [...seen.values()].sort((a, b) => (b.rssi ?? -999) - (a.rssi ?? -999));
+    blog(`scan found ${rows.length}:\n` + rows.map((r) => `  ${r.name || '(no name)'} rssi ${r.rssi ?? '?'}${r.uuids ? ' svc ' + r.uuids : ''}${r.mfr ? ' mfr ' + r.mfr : ''}`).join('\n'));
+  } catch (e0) { const e = asError(e0); blog(`scan failed ${e.name}: ${e.message}`); }
   fillDiag();
 };
 $('#diagCopy').onclick = async () => {

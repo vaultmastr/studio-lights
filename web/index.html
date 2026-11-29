@@ -172,7 +172,7 @@ pre.log{background:#0b0b0c;border:1px solid var(--line);border-radius:10px;paddi
 <div class="app">
 <section id="listPane">
   <header class="hd">
-    <h1>Lights <span id="build">29 Nov · 13</span></h1>
+    <h1>Lights <span id="build">29 Nov · 14</span></h1>
     <button id="openAdd" class="plus" aria-label="Add a light">+</button>
   </header>
   <div id="hubBar"></div>
@@ -261,7 +261,7 @@ pre.log{background:#0b0b0c;border:1px solid var(--line);border-radius:10px;paddi
   <h2 tabindex="-1" autofocus>Bluetooth check</h2>
   <p class="note" style="margin:0 2px 10px">Screenshot this whole screen and send it to Claude.</p>
   <div id="diagTable" class="diag"></div>
-  <div class="actions" style="justify-content:flex-start"><button id="diagAll" class="acc">Test: pick any device</button><button id="diagCopy">Copy report</button></div>
+  <div class="actions" style="justify-content:flex-start"><button id="diagAll" class="acc">Test: pick any device</button><button id="diagScan" hidden>Scan 10 s</button><button id="diagCopy">Copy report</button></div>
   <div class="lbl" style="margin-top:12px">Log, newest first</div>
   <pre class="log" id="diagLog" style="height:220px"></pre>
   <div class="actions"><button onclick="this.closest('dialog').close()">Close</button></div>
