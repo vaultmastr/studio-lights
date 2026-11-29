@@ -49,7 +49,7 @@ inline String setupPage() {
   return s;
 }
 
-// Saved Wi-Fi networks, tried in order (a phone's Personal Hotspot first). Stored as JSON in NVS.
+// Saved Wi-Fi networks, tried in order: van/studio Wi-Fi first, the phone's Personal Hotspot last. Stored as JSON in NVS.
 struct Net { String ssid, pass; bool hotspot; };
 inline std::vector<Net> nets;
 inline void loadNets() {
@@ -76,7 +76,8 @@ inline void addNet(const String &ssid, const String &pass, bool hotspot) {
   String keep = pass;
   for (size_t i = 0; i < nets.size(); i++) if (nets[i].ssid == ssid) { if (!keep.length()) keep = nets[i].pass; nets.erase(nets.begin() + i); break; }
   Net n{ssid, keep, hotspot};
-  if (hotspot) nets.insert(nets.begin(), n); else nets.push_back(n);
+  // Van/studio Wi-Fi first, the phone's hotspot after: the phone keeps its own internet either way.
+  if (hotspot) nets.push_back(n); else { size_t i = 0; while (i < nets.size() && !nets[i].hotspot) i++; nets.insert(nets.begin() + i, n); }
   saveNets();
 }
 inline void removeNet(const String &ssid) {
@@ -108,19 +109,22 @@ inline bool joinWifi(const String &ssid, const String &pass, int tries) {
 }
 inline bool hubMode = false;
 inline uint32_t lastJoinTry = 0;
-// Hub: keep trying saved networks in the background (scan, join the best one on air).
+inline bool onHotspot = false;
+// Hub: keep trying saved networks in the background, and hop from the phone's hotspot to the
+// van Wi-Fi as soon as that's in range again (rescans every minute while on the hotspot).
 inline void keepJoined() {
   if (!hubMode || nets.empty()) return;
-  if (WiFi.status() == WL_CONNECTED) { lastJoinTry = millis(); return; }
+  bool up = WiFi.status() == WL_CONNECTED;
   int sc = WiFi.scanComplete();
   if (sc >= 0) {
     int k = pickNet(sc); WiFi.scanDelete();
-    if (k >= 0) beginNet(nets[k]);
     lastJoinTry = millis();
+    if (k >= 0 && (!up || (onHotspot && !nets[k].hotspot))) { onHotspot = nets[k].hotspot; WiFi.disconnect(false); delay(50); beginNet(nets[k]); }
     return;
   }
   if (sc == WIFI_SCAN_RUNNING) return;
-  if (millis() - lastJoinTry > 20000) { lastJoinTry = millis(); WiFi.scanNetworks(true); }
+  uint32_t every = up ? (onHotspot ? 60000 : 0) : 20000;
+  if (every && millis() - lastJoinTry > every) { lastJoinTry = millis(); WiFi.scanNetworks(true); }
 }
 inline void reconnectNow() { lastJoinTry = 0; WiFi.disconnect(false); }
 
@@ -143,7 +147,7 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
       int found = WiFi.scanNetworks(false);
       int k = pickNet(found); WiFi.scanDelete();
       if (k >= 0) {
-        beginNet(nets[k]);
+        onHotspot = nets[k].hotspot; beginNet(nets[k]);
         for (int i = 0; i < 30 && WiFi.status() != WL_CONNECTED; i++) delay(500);
       }
       lastJoinTry = millis();
