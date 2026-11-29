@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="theme-color" content="#121314">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Studio Lights</title>
+<style>
+/* VOICE work tool, used one-handed on a dark set
+   IDEA a lighting console: each light is a channel strip with a readout and a fader
+   PICTURE every light's own colour, glowing in its card, so you can match the room at a glance
+   COLOUR graphite ground fixed dark (a bright phone ruins a dark set), warm white ink, gel-orange accent
+   TYPE Barlow Condensed style readouts, system sans for everything else (no web fonts, works offline)
+   LAYOUT laptop: master strip across the top, light cards in a grid; phone: one column, same order */
+:root{color-scheme:dark;--bg:#121314;--panel:#1c1d20;--panel2:#26282c;--line:#34363b;--ink:#f3f0ea;--muted:#a3a19c;--accent:#ff7a45;--ok:#4fd18b;--warn:#ffc44d;--bad:#ff6464}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{margin:0;background:var(--bg);color:var(--ink)}
+body{font:16px/1.45 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:max(12px,env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) 96px max(16px,env(safe-area-inset-left,0px));max-width:1240px;margin:0 auto;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+.num{font-family:"Barlow Condensed","Roboto Condensed","Arial Narrow",system-ui,sans-serif;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+button{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:12px;min-height:44px;padding:0 14px;cursor:pointer;touch-action:manipulation}
+button:active{transform:translateY(1px);background:#303237}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button.primary{background:var(--accent);border-color:var(--accent);color:#1d0d05;font-weight:650}
+button:disabled{opacity:.4;cursor:default}
+header{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+header h1{font-size:22px;margin:0 auto 0 0;letter-spacing:-.02em}
+#hubBar{display:flex;flex-wrap:wrap;gap:6px;margin:-2px 0 12px}
+#hubBar:empty{display:none}
+.pill{display:inline-flex;align-items:center;gap:7px;min-height:32px;font-size:13px;color:var(--muted);border-radius:20px;padding:0 12px}
+.note{background:#2a2118;border:1px solid #5a3a22;color:#ffd9c2;border-radius:12px;padding:10px 14px;font-size:14px;margin:0 0 12px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:14px}
+.master{margin-bottom:12px;display:grid;gap:10px 24px;grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);align-items:start}
+.master .mh{display:flex;flex-direction:column;gap:8px}
+.master h2{margin:0;font-size:17px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))}
+.light{transition:opacity .2s}
+.light.off{opacity:.62}
+.top{display:flex;align-items:center;gap:12px}
+.glow{width:46px;height:46px;border-radius:50%;flex:none;border:1px solid #0008;transition:background .15s,box-shadow .15s}
+.who{flex:1}
+.name{font-weight:650;font-size:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px;overflow:hidden;white-space:nowrap}
+.subt{overflow:hidden;text-overflow:ellipsis}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--bad);flex:none}
+.dot.ok{background:var(--ok)}.dot.wait{background:var(--warn)}
+.gear{width:44px;padding:0;font-size:19px;background:none;border-color:transparent;color:var(--muted)}
+.switch{position:relative;width:64px;height:38px;flex:none}
+.switch input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer;z-index:1}
+.switch span{position:absolute;inset:0;background:#3a3c41;border-radius:40px;transition:.15s;pointer-events:none}
+.switch span::after{content:"";position:absolute;width:30px;height:30px;left:4px;top:4px;background:#fff;border-radius:50%;transition:.15s}
+.switch input:checked+span{background:var(--accent)}
+.switch input:checked+span::after{transform:translateX(26px)}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:var(--panel2);border-radius:12px;padding:3px;margin:12px 0 2px}
+.seg button{border:0;background:none;color:var(--muted);min-height:38px}
+.seg button.on{background:#3a3c41;color:var(--ink);font-weight:600}
+.ctl{margin-top:12px}
+.ctl .lab{display:flex;justify-content:space-between;align-items:baseline;font-size:13px;color:var(--muted);margin-bottom:6px}
+.ctl .lab .num{font-size:26px;line-height:1;color:var(--ink)}
+.fader{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;gap:8px;align-items:center}
+.fader button{padding:0;font-size:22px;line-height:1}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:40px;border-radius:12px;background:var(--track);outline:none;margin:0;touch-action:none;border:1px solid #0006}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:46px;border-radius:9px;background:#fff;border:3px solid #111;box-shadow:0 1px 6px #000a}
+input[type=range]::-moz-range-thumb{width:22px;height:42px;border-radius:9px;background:#fff;border:3px solid #111}
+.bri{--track:linear-gradient(90deg,#0b0b0b,#f6f4ef)}
+.cct{--track:linear-gradient(90deg,#ff8a1f,#ffc78a 25%,#fff3e3 50%,#e4eeff 75%,#bcd3ff)}
+.hue{--track:linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)}
+.sat{--track:linear-gradient(90deg,#eee,var(--hc,#f00))}
+.gm{--track:linear-gradient(90deg,#e15be1,#f2f2f2,#5fd65f)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chips button{min-height:36px;padding:0 11px;font-size:14px;border-radius:10px}
+.chips button.on{border-color:var(--ink);background:#3a3c41}
+.chips .sw{width:36px;padding:0;border-color:#0006}
+.chips .sw.on{outline:2px solid var(--ink);outline-offset:2px}
+.status{font-size:13px;color:var(--bad);margin-top:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.status:has(.err:empty):has(.reconnectBtn[hidden]){display:none}
+.empty{text-align:center;padding:48px 0}
+.empty h2{font-size:30px;letter-spacing:-.02em;margin:0 0 6px}
+.empty p{color:var(--muted);margin:0 auto 20px;max-width:440px}
+.choices{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));max-width:620px;margin:0 auto;text-align:left}
+.choice{display:block;min-height:0;padding:16px;border-radius:16px;text-align:left}
+.choice b{display:block;font-size:17px;margin-bottom:4px}
+.choice span{color:var(--muted);font-size:14px}
+dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:20px;width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 40px);padding:18px}
+dialog::backdrop{background:#000b}
+dialog h2{margin:0 0 12px;font-size:19px}
+.field{display:grid;gap:5px;margin:10px 0;font-size:13px;color:var(--muted)}
+.field input,.field select{font:inherit;font-size:16px;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 12px;width:100%}
+.check{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink);min-height:44px}
+.check input{width:20px;height:20px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.actions{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}
+.actions .left{margin-right:auto}
+.hint{font-size:13px;color:var(--muted)}
+pre.log{background:#0b0b0c;border:1px solid var(--line);border-radius:10px;padding:8px;height:170px;overflow:auto;font:12px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0}
+.chars{font:12px ui-monospace,Menlo,monospace;max-height:240px;overflow:auto}
+.chars .c{padding:6px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.chars .c .row{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.chars input{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px;flex:1;min-width:140px}
+.chars button{min-height:34px}
+.tag{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:20px;padding:1px 7px}
+@media (max-width:760px){.master{grid-template-columns:minmax(0,1fr)}.master .mh{flex-direction:row;align-items:center;justify-content:space-between}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Studio Lights</h1>
+  <button id="openAdd" class="primary">+ Add light</button>
+</header>
+<div id="hubBar"></div>
+<div id="notice" class="note" role="status" hidden></div>
+
+<section class="panel master" id="master" hidden>
+  <div class="mh">
+    <h2>All lights</h2>
+    <div style="display:flex;gap:8px"><button id="allOn">All on</button><button id="allOff">All off</button></div>
+  </div>
+  <div class="ctl" style="margin:0">
+    <div class="lab">Brightness <span class="num" id="mBriV">50%</span></div>
+    <div class="fader"><button data-mstep="bri:-5" aria-label="Dimmer">−</button><input id="mBri" class="bri" type="range" min="0" max="100" value="50" aria-label="All brightness"><button data-mstep="bri:5" aria-label="Brighter">+</button></div>
+  </div>
+  <div class="ctl" style="margin:0">
+    <div class="lab">White balance <span class="num" id="mCctV">5600K</span></div>
+    <div class="fader"><button data-mstep="cct:-100" aria-label="Warmer">−</button><input id="mCct" class="cct" type="range" min="2500" max="10000" step="100" value="5600" aria-label="All colour temperature"><button data-mstep="cct:100" aria-label="Cooler">+</button></div>
+    <div class="chips" id="mChips"></div>
+  </div>
+</section>
+
+<main id="lights" class="grid"></main>
+
+<section id="empty" class="empty">
+  <h2>No lights yet</h2>
+  <p>Add your lights once. They reconnect on their own next time.</p>
+  <div class="choices">
+    <button class="choice" data-add="ble"><b>Bluetooth light</b><span>Pair a Neewer straight from this phone or laptop. Chrome or Edge, no extra hardware.</span></button>
+    <button class="choice" data-add="hub"><b>ESP32 hub or RC60B</b><span>Lights on the hub's Wi-Fi. Works on iPhone and with no phone signal.</span></button>
+  </div>
+  <p style="margin-top:22px"><button id="demoBtn">Try it with demo lights</button></p>
+</section>
+
+<template id="tplLight">
+  <article class="panel light">
+    <div class="top">
+      <span class="glow"></span>
+      <div class="who"><div class="name"></div><div class="sub"><span class="dot"></span><span class="subt"></span></div></div>
+      <button class="gear" aria-label="Light settings">⚙</button>
+      <label class="switch" aria-label="Power"><input type="checkbox" class="power"><span></span></label>
+    </div>
+    <div class="seg"><button data-mode="cct" class="on">White</button><button data-mode="hsi">Colour</button></div>
+    <div class="ctl">
+      <div class="lab">Brightness <span class="num briV"></span></div>
+      <div class="fader"><button data-step="bri:-5" aria-label="Dimmer">−</button><input class="bri" type="range" min="0" max="100" aria-label="Brightness"><button data-step="bri:5" aria-label="Brighter">+</button></div>
+    </div>
+    <div class="ctl m-cct">
+      <div class="lab">White balance <span class="num cctV"></span></div>
+      <div class="fader"><button data-step="cct:-100" aria-label="Warmer">−</button><input class="cct" type="range" step="100" aria-label="Colour temperature"><button data-step="cct:100" aria-label="Cooler">+</button></div>
+      <div class="chips cctChips"></div>
+    </div>
+    <div class="ctl m-cct m-gm">
+      <div class="lab">Green / magenta <span class="num gmV"></span></div>
+      <input class="gm" type="range" min="-50" max="50" aria-label="Green magenta">
+    </div>
+    <div class="ctl m-hsi">
+      <div class="chips colChips" style="margin:0 0 4px"></div>
+      <div class="lab">Hue <span class="num hueV"></span></div>
+      <input class="hue" type="range" min="0" max="360" aria-label="Hue">
+    </div>
+    <div class="ctl m-hsi">
+      <div class="lab">Saturation <span class="num satV"></span></div>
+      <input class="sat" type="range" min="0" max="100" aria-label="Saturation">
+    </div>
+    <div class="status"><span class="err"></span><button class="primary reconnectBtn" hidden>Reconnect</button></div>
+  </article>
+</template>
+
+<dialog id="dlgAdd">
+  <h2>Add a light</h2>
+  <div class="choices" style="margin:0">
+    <button class="choice" id="addBle"><b>Bluetooth light</b><span>Neewer lights, straight from this device. Chrome or Edge on a laptop or Android.</span></button>
+    <button class="choice" id="addHub"><b>ESP32 hub or RC60B</b><span>Join the hub's Wi-Fi first (StudioLights), or use your studio Wi-Fi.</span></button>
+  </div>
+  <p class="hint" id="bleWhy" hidden></p>
+  <div class="actions"><button id="openRaw" class="left">BLE explorer (advanced)</button><button onclick="this.closest('dialog').close()">Close</button></div>
+</dialog>
+
+<dialog id="dlgLight">
+  <form method="dialog" id="formLight">
+    <h2>Light settings</h2>
+    <div class="field">Name<input name="name" id="fName" required></div>
+    <div class="hint" id="dlgInfo"></div>
+    <div id="neewerFields">
+      <div class="field">Model<select name="model" id="fModel"></select></div>
+      <div class="field">Protocol
+        <select name="profile" id="fProfile">
+          <option value="classic">Classic (most Neewer lights)</option>
+          <option value="classic-short">Classic, short CCT (TL wands, older lights)</option>
+          <option value="cct-only">Bi-colour only (older panels)</option>
+          <option value="infinity">Infinity / newer (needs MAC)</option>
+        </select>
+      </div>
+      <div class="field">Bluetooth MAC (only for Infinity lights)<input name="mac" id="fMac" placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters"></div>
+      <div class="two">
+        <div class="field">Warmest (K)<input name="cctMin" id="fMin" type="number" step="100" min="1500" max="12000"></div>
+        <div class="field">Coolest (K)<input name="cctMax" id="fMax" type="number" step="100" min="1500" max="12000"></div>
+      </div>
+      <div class="two">
+        <label class="check"><input type="checkbox" name="rgb" id="fRgb"> Has colour</label>
+        <label class="check"><input type="checkbox" name="gm" id="fGm"> Has green/magenta</label>
+      </div>
+      <div class="actions" style="justify-content:flex-start;align-items:center">
+        <button type="button" id="btnFind">Find protocol</button>
+        <span class="hint">Use this if the light doesn't respond.</span>
+      </div>
+      <div id="findBox" class="note" hidden style="margin-top:10px">
+        <div id="findMsg"></div>
+        <div class="actions" style="justify-content:flex-start"><button type="button" class="primary" id="findYes">Yes, it blinked</button><button type="button" id="findNo">No, try next</button></div>
+      </div>
+    </div>
+    <div class="actions">
+      <button value="forget" class="left" formnovalidate>Forget</button>
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="save" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgHub">
+  <form method="dialog">
+    <h2>Connect a hub</h2>
+    <p class="hint">Join the <b>StudioLights</b> Wi-Fi first (password studiolights). Then the hub is <b>192.168.4.1</b> and converted RC60Bs are <b>192.168.4.51</b>, <b>.52</b> and so on. On studio Wi-Fi use <b>studiolights.local</b> and <b>rc60b-1.local</b>.</p>
+    <div class="field">Address<input name="addr" id="hubAddr" placeholder="192.168.4.1" required></div>
+    <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Connect</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlgHubs">
+  <h2>Hubs</h2>
+  <div id="hubList"></div>
+  <div class="actions"><button id="hubScan">Look for new Bluetooth lights</button><button onclick="this.closest('dialog').close()">Close</button></div>
+</dialog>
+
+<dialog id="dlgRaw">
+  <h2>BLE explorer</h2>
+  <p class="hint">For working out unknown lights like the SmallRig RC 60C. If its service isn't found, add the UUID shown by the nRF Connect phone app.</p>
+  <div class="field">Extra service UUIDs (comma separated)<input id="rawSvc" placeholder="0000ffe0-0000-1000-8000-00805f9b34fb"></div>
+  <div class="actions" style="margin-top:0"><button id="rawConnect" class="primary">Choose device</button><button id="rawDisconnect">Disconnect</button></div>
+  <div class="chars" id="rawChars"></div>
+  <pre class="log" id="rawLog"></pre>
+  <div class="actions"><button id="rawCopy">Copy log</button><button onclick="this.closest('dialog').close()">Close</button></div>
+</dialog>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

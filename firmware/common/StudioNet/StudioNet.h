@@ -1,0 +1,132 @@
+// Wi-Fi / hotspot / mDNS / web server shared by the hub and the RC60B node. No internet needed, ever.
+//
+// HUB (alwaysAp = true): always runs its own hotspot "StudioLights" (password "studiolights") and
+//   serves the app at http://192.168.4.1/ . Every phone on set joins that. If a studio Wi-Fi is
+//   saved in /setup it ALSO joins that, so it's reachable at http://studiolights.local/ there too.
+// RC60B NODE (alwaysAp = false): by default joins the hub's "StudioLights" hotspot and takes a
+//   fixed address 192.168.4.5N (rc60b-1 -> .51, rc60b-2 -> .52). If no hotspot or saved Wi-Fi is
+//   found in 20 s it opens "<name>-setup" so you can configure it at http://192.168.4.1/setup .
+// Any address typed while on a hotspot lands on the app (captive DNS).
+#pragma once
+#include <Arduino.h>
+#include <WiFi.h>
+#include <ESPmDNS.h>
+#include <Preferences.h>
+#include <LittleFS.h>
+#include <ESPAsyncWebServer.h>
+#include <DNSServer.h>
+
+namespace studionet {
+
+inline Preferences prefs;
+inline AsyncWebServer server(80);
+inline AsyncWebSocket ws("/ws");
+inline String hostName;
+inline bool apMode = false;
+inline DNSServer dns;
+static const char *FIELD_SSID = "StudioLights";
+static const char *FIELD_PASS = "studiolights";
+
+inline const char SETUP_HTML[] PROGMEM = R"HTML(<!doctype html><html><head><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Setup</title><style>body{font:16px system-ui;background:#111214;color:#eee;max-width:420px;margin:30px auto;padding:0 16px}
+input,button{font:inherit;width:100%;padding:10px;margin:6px 0 14px;border-radius:8px;border:1px solid #333;background:#1b1c1f;color:#eee;box-sizing:border-box}
+button{background:#ffb547;color:#1a1205;font-weight:600;border:0}small{color:#999}</style></head><body>
+<h2>%HOST% setup</h2><form method=post action=/setup>
+<label>Studio Wi-Fi name (optional)<input name=ssid value="%SSID%"></label>
+<label>Wi-Fi password<input name=pass type=password placeholder="leave blank to keep current"></label>
+<label>Device name (becomes NAME.local)<input name=host value="%HOST%" pattern="[a-z0-9-]+" required></label>
+<button>Save and restart</button></form><small>%INFO%</small></body></html>)HTML";
+
+inline String setupPage() {
+  String s = FPSTR(SETUP_HTML);
+  s.replace("%HOST%", hostName);
+  s.replace("%SSID%", prefs.getString("ssid", ""));
+  String info = WiFi.status() == WL_CONNECTED ? ("Joined " + WiFi.SSID() + " as " + WiFi.localIP().toString() + ". ") : String("");
+  if (apMode) info += "Hotspot " + String(WiFi.softAPSSID()) + " is on at 192.168.4.1.";
+  s.replace("%INFO%", info + " Leave the Wi-Fi name empty to use only the hotspot.");
+  return s;
+}
+
+inline bool joinWifi(const String &ssid, const String &pass, int tries) {
+  WiFi.begin(ssid.c_str(), pass.c_str());
+  Serial.printf("Joining Wi-Fi '%s'", ssid.c_str());
+  for (int i = 0; i < tries && WiFi.status() != WL_CONNECTED; i++) { delay(500); Serial.print('.'); }
+  Serial.println(WiFi.status() == WL_CONNECTED ? " OK" : " not found");
+  return WiFi.status() == WL_CONNECTED;
+}
+
+inline void begin(const char *defaultHost, bool alwaysAp) {
+  prefs.begin("studionet", false);
+  hostName = prefs.getString("host", defaultHost);
+  String ssid = prefs.getString("ssid", ""), pass = prefs.getString("pass", "");
+  WiFi.setHostname(hostName.c_str());
+  WiFi.persistent(false);
+
+  if (alwaysAp) {
+    // Hub: hotspot first, studio Wi-Fi as an extra.
+    WiFi.mode(WIFI_AP_STA);
+    WiFi.softAP(FIELD_SSID, FIELD_PASS);
+    apMode = true;
+    Serial.printf("Hotspot '%s' (password %s): http://192.168.4.1/\n", FIELD_SSID, FIELD_PASS);
+    if (ssid.length()) joinWifi(ssid, pass, 30);
+  } else {
+    WiFi.mode(WIFI_STA);
+    bool ok = false;
+    if (ssid.length()) ok = joinWifi(ssid, pass, 30);
+    if (!ok) {
+      // Field default: the hub's hotspot, at a fixed address so the app can find this node.
+      int n = hostName.substring(hostName.lastIndexOf('-') + 1).toInt();
+      WiFi.config(IPAddress(192, 168, 4, 50 + constrain(n, 1, 9)), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
+      ok = joinWifi(FIELD_SSID, FIELD_PASS, 30);
+      if (ok) WiFi.setAutoReconnect(true);
+    }
+    if (!ok) {
+      WiFi.mode(WIFI_AP);
+      apMode = true;
+      String ap = hostName + "-setup";
+      WiFi.softAP(ap.c_str(), FIELD_PASS);
+      Serial.printf("No Wi-Fi found. Setup hotspot '%s' (password %s): http://192.168.4.1/setup\n", ap.c_str(), FIELD_PASS);
+    }
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    WiFi.setSleep(false);  // lower latency; also needed for stable BLE+Wi-Fi coexistence on the hub
+    WiFi.setAutoReconnect(true);
+    Serial.printf("On Wi-Fi: http://%s.local/  http://%s/\n", hostName.c_str(), WiFi.localIP().toString().c_str());
+  }
+  if (apMode) dns.start(53, "*", WiFi.softAPIP());
+  if (MDNS.begin(hostName.c_str())) MDNS.addService("http", "tcp", 80);
+
+  if (!LittleFS.begin(true)) Serial.println("LittleFS mount failed (did you run 'pio run -t uploadfs'?)");
+
+  DefaultHeaders::Instance().addHeader("Access-Control-Allow-Origin", "*");
+  DefaultHeaders::Instance().addHeader("Access-Control-Allow-Private-Network", "true");
+
+  server.on("/setup", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/html", setupPage()); });
+  server.on("/setup", HTTP_POST, [](AsyncWebServerRequest *r) {
+    if (r->hasParam("ssid", true)) prefs.putString("ssid", r->getParam("ssid", true)->value());
+    if (r->hasParam("pass", true) && r->getParam("pass", true)->value().length())
+      prefs.putString("pass", r->getParam("pass", true)->value());
+    if (r->hasParam("host", true) && r->getParam("host", true)->value().length())
+      prefs.putString("host", r->getParam("host", true)->value());
+    r->send(200, "text/html", "<body style='font:16px system-ui;background:#111;color:#eee;padding:30px'>Saved. Restarting…</body>");
+    delay(300);
+    ESP.restart();
+  });
+  server.addHandler(&ws);
+  server.serveStatic("/", LittleFS, "/").setDefaultFile("index.html");
+  server.onNotFound([](AsyncWebServerRequest *r) {
+    if (r->method() == HTTP_OPTIONS) return r->send(204);
+    if (apMode) return r->redirect("http://192.168.4.1/");  // captive portal: any URL opens the app
+    r->send(404, "text/plain", "Not found");
+  });
+}
+
+inline void start() { server.begin(); }
+
+inline void loop() {
+  static uint32_t last = 0;
+  if (apMode) dns.processNextRequest();
+  if (millis() - last > 1000) { last = millis(); ws.cleanupClients(); }
+}
+
+}  // namespace studionet
