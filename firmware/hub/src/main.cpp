@@ -662,7 +662,7 @@ static bool bleConnect(Light *l) {
     l->client = NimBLEDevice::createClient();
     if (!l->client) { l->err = "No free Bluetooth slots (9 lights max)"; return false; }
     l->client->setConnectTimeout(5);
-    l->client->setConnectionParams(12, 24, 0, 300);
+    l->client->setConnectionParams(12, 24, 0, 600);
   }
   while (l->writing) delay(2);  // the writer task may still be finishing a write on the old link
   return l->client->connect(NimBLEAddress(std::string(l->addr.c_str()), l->addrType), true);
@@ -677,7 +677,19 @@ static void connectNeewer(Light *l) {
   l->ctl = ch; l->err = ""; l->dirty = true; l->powerDirty = true; l->live = true;  // push our state on (re)connect
 }
 
+static void connectSmallRigInner(Light *l);
+// Pairing and first setup trade many packets with the light in a few seconds. Give Bluetooth the
+// radio for that (the hotspot normally wins), and always report how it ended so the app never
+// sits on a stale "step 2 of 4".
 static void connectSmallRig(Light *l) {
+  bool setup = l->unprovisioned || !l->configured || !l->unicast;
+  if (setup) esp_coex_preference_set(ESP_COEX_PREFER_BT);
+  connectSmallRigInner(l);
+  if (setup) esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
+  { Lock lk; if (!l->live && l->err.startsWith("Pairing ·")) l->err = "Pairing didn't finish. Trying again…"; }
+  listDirty = true;
+}
+static void connectSmallRigInner(Light *l) {
   setStep(l, l->unprovisioned ? "Pairing · step 1 of 4" : "Connecting…", l->unprovisioned ? 0.2 : -1);
   if (!bleConnect(l)) { if (l->client) l->err = "Not reachable (off, out of range, or held by SmallGoGo)"; l->progress = -1; return; }
   bool hasProv = l->client->getService(UUID_PROV) != nullptr, hasProxy = l->client->getService(UUID_PROXY) != nullptr;
@@ -863,10 +875,12 @@ void loop() {
       Serial.printf("Lost %s\n", l->name.c_str());
     }
     if (!l->ctl) anyLost = true;
-    if (!l->ctl && !scanning && !studionet::hotspotBusy() && millis() - l->lastTry > retryWait(l)) {
+    bool settingUp = l->kind == Kind::SmallRig && (l->unprovisioned || !l->configured) && l->tries < 6;
+    if (!l->ctl && !scanning && (settingUp || !studionet::hotspotBusy()) && millis() - l->lastTry > (settingUp ? 4000 : retryWait(l))) {
       l->lastTry = millis(); l->tries++;
       Serial.printf("Connecting %s…\n", l->name.c_str());
       if (l->kind == Kind::SmallRig) connectSmallRig(l); else connectNeewer(l);
+      listDirty = true;
       if (l->ctl) { l->tries = 0; Serial.printf("Connected %s\n", l->name.c_str()); }
       l->lastTry = millis();
       listDirty = true;
