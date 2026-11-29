@@ -33,7 +33,7 @@ The hub and nodes all speak one small JSON WebSocket API (documented at the top 
 | Neewer TL21C | Bluetooth (direct or hub) | classic-short, 2500–8500 K, RGB | NeewerLite confirms this protocol |
 | Neewer TL97C | Bluetooth (direct or hub) | classic-short, 2500–8500 K, RGB | Best guess, same family as TL21C |
 | Neewer TL90C ×2 | Bluetooth (direct or hub) | classic-short, 2500–10000 K, RGB + G/M | Best guess, not in NeewerLite yet |
-| SmallRig RC 60C | Bluetooth | not known yet | Needs a capture, see `docs/smallrig-ble-sniffing.md` |
+| SmallRig RC 60C | Bluetooth Mesh (direct, Chrome) | SmallGoGo "Lq" commands over Bluetooth Mesh, `web/smallrig.js` | Untested on the real light. Delete it from SmallGoGo first so it can be paired here |
 | SmallRig RC 60B | Wi-Fi, ESP32 inside | encoder emulation | Needs the retrofit, see `docs/rc60b-retrofit.md` |
 
 If a light doesn't respond, open ⚙ and press **Find protocol**: it blinks the light with each protocol and asks which one worked.
@@ -79,6 +79,10 @@ pio device monitor       # watch it boot
 First boot opens a hotspot `studiolights-setup` (password `studiolights`). Join it, open `http://192.168.4.1/setup`, enter your Wi-Fi. Phone apps from Neewer must be closed: a light only accepts one Bluetooth connection at a time.
 
 Hub board: any classic ESP32 dev board (ESP32-WROOM-32). RC60B node: ESP32-C3 SuperMini. Both projects pin library versions in `platformio.ini`.
+
+## SmallRig notes
+
+SmallGoGo lights are Bluetooth Mesh nodes. The app pairs the light into its own mesh network (keys are kept in this browser's storage), adds an app key, binds it to SmallRig's vendor model `0x100003F6` and sends Lq frames (`34` CCT, `33` HSI, `42` power). A light can only belong to one network, so remove it from SmallGoGo (or factory reset it) before adding it here. Protocol details come from the published notes in [poncho-dlv/klixa-lan-devices](https://github.com/poncho-dlv/klixa-lan-devices) (`devices/smallrig/docs/RM75_SPEC_DEV.md`). The crypto is checked against the Bluetooth Mesh and RFC 4493 test vectors.
 
 ## Docs
 

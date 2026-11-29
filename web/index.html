@@ -141,7 +141,8 @@ pre.log{background:#0b0b0c;border:1px solid var(--line);border-radius:10px;paddi
   <h2>No lights yet</h2>
   <p>Add your lights once. They reconnect on their own next time.</p>
   <div class="choices">
-    <button class="choice" data-add="ble"><b>Bluetooth light</b><span>Pair a Neewer straight from this phone or laptop. Chrome or Edge, no extra hardware.</span></button>
+    <button class="choice" data-add="ble"><b>Neewer light</b><span>Pair a Neewer straight from this phone or laptop. Chrome or Edge, no extra hardware.</span></button>
+    <button class="choice" data-add="sr"><b>SmallRig light</b><span>RC 60C and other SmallGoGo lights, over Bluetooth. Remove it from SmallGoGo first.</span></button>
     <button class="choice" data-add="hub"><b>ESP32 hub or RC60B</b><span>Lights on the hub's Wi-Fi. Works on iPhone and with no phone signal.</span></button>
   </div>
   <p style="margin-top:22px"><button id="demoBtn">Try it with demo lights</button></p>
@@ -185,7 +186,8 @@ pre.log{background:#0b0b0c;border:1px solid var(--line);border-radius:10px;paddi
 <dialog id="dlgAdd">
   <h2>Add a light</h2>
   <div class="choices" style="margin:0">
-    <button class="choice" id="addBle"><b>Bluetooth light</b><span>Neewer lights, straight from this device. Chrome or Edge on a laptop or Android.</span></button>
+    <button class="choice" id="addBle"><b>Neewer light</b><span>Neewer lights, straight from this device. Chrome or Edge on a laptop or Android.</span></button>
+    <button class="choice" id="addSr"><b>SmallRig light</b><span>RC 60C and other SmallGoGo lights. Delete it from the SmallGoGo app first, it can only be paired to one app.</span></button>
     <button class="choice" id="addHub"><b>ESP32 hub or RC60B</b><span>Join the hub's Wi-Fi first (StudioLights), or use your studio Wi-Fi.</span></button>
   </div>
   <p class="hint"><button class="linkish" id="addBleAll">Light not showing up? Pick from every Bluetooth device</button></p>
