@@ -102,6 +102,28 @@ static void parseMac(const String &addr, uint8_t out[6]) {
   for (int i = 0; i < 6; i++) out[i] = (uint8_t)strtol(addr.substring(i * 3, i * 3 + 2).c_str(), nullptr, 16);
 }
 static String S(const std::string &s) { return String(s.c_str()); }
+// Everything the hub prints also goes to a small in-memory log, readable at http://<hub>/log,
+// so a problem can be read over Wi-Fi without a USB cable.
+static char logRing[6144]; static size_t logHead = 0; static bool logWrapped = false;
+static portMUX_TYPE logMux = portMUX_INITIALIZER_UNLOCKED;
+static void hlog(const char *fmt, ...) {
+  char b[240]; int n = snprintf(b, 16, "[%lu] ", (unsigned long)(millis() / 1000));
+  va_list a; va_start(a, fmt); vsnprintf(b + n, sizeof(b) - n, fmt, a); va_end(a);
+  Serial.print(b + n);
+  size_t len = strlen(b);
+  portENTER_CRITICAL(&logMux);
+  for (size_t i = 0; i < len; i++) { logRing[logHead++] = b[i]; if (logHead == sizeof(logRing)) { logHead = 0; logWrapped = true; } }
+  portEXIT_CRITICAL(&logMux);
+}
+static String logText() {
+  String s; s.reserve(sizeof(logRing) + 1);
+  portENTER_CRITICAL(&logMux);
+  size_t head = logHead; bool wrapped = logWrapped;
+  portEXIT_CRITICAL(&logMux);
+  if (wrapped) for (size_t i = head; i < sizeof(logRing); i++) s += logRing[i];
+  for (size_t i = 0; i < head; i++) s += logRing[i];
+  return s;
+}
 
 // ---------- mesh network state ----------
 static void saveNet() {
@@ -203,7 +225,7 @@ static void saveLights() {
   }
   String s; serializeJson(doc, s);
   prefs.putString("lights", s);
-  Serial.printf("Saved %u lights\n", (unsigned)arr.size());
+  hlog("Saved %u lights\n", (unsigned)arr.size());
 }
 static Light *addLight(Kind kind, const String &addr, uint8_t type, const String &bleName) {
   Light *l = new Light();
@@ -230,7 +252,7 @@ static void loadLights() {
       l->devKey = mesh::unhex(o["dk"] | ""); l->configured = o["c"] | false; l->prefix = o["p"] | -1; l->unprovisioned = o["new"] | false;
     } else cfgFromJson(l->cfg, o["cfg"]);
   }
-  Serial.printf("Loaded %u lights\n", (unsigned)lights.size());
+  hlog("Loaded %u lights\n", (unsigned)lights.size());
 }
 static void markSave() { saveDirty = true; saveAt = millis() + 3000; }
 
@@ -387,7 +409,7 @@ static void onScanEnd(NimBLEScanResults) { scanning = false; }
 static void startScan() {
   if (scanning) return;
   scanning = true; lastScan = millis();
-  Serial.println("BLE scan…");
+  hlog("BLE scan…" "\n");
   NimBLEScan *scan = NimBLEDevice::getScan();
   scan->setAdvertisedDeviceCallbacks(&scanCB, true);
   scan->setActiveScan(true);
@@ -438,7 +460,7 @@ static void absorbFound() {
       }
       if (owner && !owner->ctl && !owner->addr.equalsIgnoreCase(addr)) {
         Lock lk;
-        Serial.printf("%s moved to %s\n", owner->name.c_str(), addr.c_str());
+        hlog("%s moved to %s\n", owner->name.c_str(), addr.c_str());
         owner->addr = addr; owner->addr.toLowerCase(); owner->addrType = f.type; owner->lastTry = 0;
         if (owner->client) { NimBLEDevice::deleteClient(owner->client); owner->client = nullptr; }
         added = true;
@@ -451,10 +473,10 @@ static void absorbFound() {
       Light *l = addLight(Kind::SmallRig, addr, f.type, S(f.name));
       l->unprovisioned = true; pairedNew = true;
       if (!f.name.size() || f.name == "") l->name = "SmallRig";
-      Serial.printf("New SmallRig %s (%s)\n", l->name.c_str(), l->addr.c_str());
+      hlog("New SmallRig %s (%s)\n", l->name.c_str(), l->addr.c_str());
     } else if (f.neewer) {
       Light *l = addLight(Kind::Neewer, addr, f.type, S(f.name));
-      Serial.printf("New Neewer %s (%s) -> %s\n", l->name.c_str(), l->addr.c_str(), profileName(l->cfg.profile));
+      hlog("New Neewer %s (%s) -> %s\n", l->name.c_str(), l->addr.c_str(), profileName(l->cfg.profile));
     }
     added = true;
   }
@@ -476,8 +498,14 @@ static std::map<uint32_t, std::map<int, Bytes>> segs;
 static bool srWrite(Light *l, NimBLERemoteCharacteristic *ch, uint8_t type, const Bytes &pdu) {
   MeshLock ml;
   for (auto &p : mesh::proxyPdus(type, pdu)) {
-    if (!l->client || !l->client->isConnected() || !ch->writeValue(p.data(), p.size(), false)) return false;
-    delay(4);
+    bool ok = false;
+    for (int t = 0; t < 6 && !ok; t++) {
+      if (!l->client || !l->client->isConnected()) return false;
+      ok = ch->writeValue(p.data(), p.size(), false);
+      if (!ok) delay(15 + t * 10);  // Bluetooth buffers full for a moment: wait and resend this piece
+    }
+    if (!ok) return false;
+    delay(6);
   }
   return true;
 }
@@ -555,10 +583,16 @@ static bool provision(Light *l) {
   if (!in || !out) { l->err = "Pairing service incomplete"; return false; }
   if (!out->subscribe(true, [l](NimBLERemoteCharacteristic *, uint8_t *d, size_t n, bool) { onNotify(l, d, n); })) { l->err = "Couldn't start pairing"; return false; }
   l->reasm = mesh::Reasm();
-  auto send = [&](uint8_t type, const Bytes &params) { return srWrite(l, in, 3, mesh::cat({{type}, params})); };
+  auto send = [&](uint8_t type, const Bytes &params) {
+    if (srWrite(l, in, 3, mesh::cat({{type}, params}))) return true;
+    bool up = l->client && l->client->isConnected();
+    l->err = String("Pairing stopped at ") + PSTEP[type] + (up ? " (couldn't send to the light)" : " (the light dropped the Bluetooth link)") + ". Retrying.";
+    hlog("%s: %s\n", l->name.c_str(), l->err.c_str());
+    return false;
+  };
   auto recv = [&](uint8_t type, Bytes &outp) -> bool {
     Bytes d;
-    if (!drainRx(l, &d, 15000)) { l->err = String("Pairing stopped (no ") + PSTEP[type] + "). Turn the light off and on."; return false; }
+    if (!drainRx(l, &d, 15000)) { l->err = String("Pairing stopped (no ") + PSTEP[type] + " from the light" + (l->client && l->client->isConnected() ? "" : ", link dropped") + "). Retrying."; hlog("%s: %s\n", l->name.c_str(), l->err.c_str()); return false; }
     if (!d.empty() && d[0] == 0x09) { l->err = "The light refused pairing (error " + String(d.size() > 1 ? d[1] : 0) + "). Reset it."; return false; }
     if (d.empty() || d[0] != type) { l->err = "Pairing: unexpected reply"; return false; }
     outp = mesh::sub(d, 1); return true;
@@ -584,7 +618,7 @@ static bool provision(Light *l) {
     ok = true;
   } while (0);
   mbedtls_ecp_group_free(&grp); mbedtls_mpi_free(&d); mbedtls_mpi_free(&z); mbedtls_ecp_point_free(&Q); mbedtls_ecp_point_free(&P);
-  if (!ok) { if (!l->err.startsWith("Pairing")) l->err = "Pairing: key exchange failed"; return false; }
+  if (!ok) { if (l->err.startsWith("Pairing ·")) l->err = "Pairing: key exchange failed"; hlog("%s: %s\n", l->name.c_str(), l->err.c_str()); return false; }
 
   Bytes sec(secret, secret + 32), pub(pub65 + 1, pub65 + 65);
   Bytes salt = mesh::s1(mesh::cat({invite, caps, start, pub, devPub}));
@@ -605,7 +639,7 @@ static bool provision(Light *l) {
   saveLights();
   Bytes ack;
   if (!send(0x07, mesh::ccmEncrypt(sessionKey, sessionNonce, data, 8)) || !recv(0x08, ack)) return false;
-  Serial.printf("Paired %s as 0x%04x (%u elements)\n", l->name.c_str(), addr, elems);
+  hlog("Paired %s as 0x%04x (%u elements)\n", l->name.c_str(), addr, elems);
   return true;
 }
 
@@ -686,7 +720,8 @@ static void connectSmallRig(Light *l) {
   if (setup) esp_coex_preference_set(ESP_COEX_PREFER_BT);
   connectSmallRigInner(l);
   if (setup) esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
-  { Lock lk; if (!l->live && l->err.startsWith("Pairing ·")) l->err = "Pairing didn't finish. Trying again…"; }
+  { Lock lk; if (!l->live && l->err.startsWith("Pairing ·")) l->err = l->err.substring(10) + ": pairing didn't finish. Trying again…"; }
+  if (!l->live) hlog("%s not connected: %s\n", l->name.c_str(), l->err.c_str());
   listDirty = true;
 }
 static void connectSmallRigInner(Light *l) {
@@ -818,10 +853,11 @@ void setup() {
   loadNet();
   loadLights();
   ws.onEvent(onWsEvent);
+  studionet::server.on("/log", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", logText()); });
   studionet::start();
   startScan();
   xTaskCreatePinnedToCore(writerTask, "writer", 6144, nullptr, 2, nullptr, 1);
-  Serial.printf("Studio Lights hub %s\n", FW_VERSION);
+  hlog("Studio Lights hub %s\n", FW_VERSION);
 }
 
 static void reapForgotten() {
@@ -834,7 +870,7 @@ static void reapForgotten() {
   if (!dead) return;
   while (dead->writing) delay(2);
   if (dead->client) { dead->client->disconnect(); NimBLEDevice::deleteClient(dead->client); }
-  Serial.printf("Forgot %s\n", dead->name.c_str());
+  hlog("Forgot %s\n", dead->name.c_str());
   delete dead;
   markSave();
 }
@@ -848,7 +884,7 @@ static void serialCommands() {
     line.trim();
     if (line == "reset-hotspot") {
       studionet::prefs.remove("appass"); studionet::startAp();
-      Serial.printf("Hotspot reset: 'StudioLights' password %s\n", studionet::apPass().c_str());
+      hlog("Hotspot reset: 'StudioLights' password %s\n", studionet::apPass().c_str());
     }
     line = "";
   }
@@ -872,16 +908,16 @@ void loop() {
     if (l->forgotten) continue;
     if (l->ctl && l->client && !l->client->isConnected()) {
       Lock lk; l->ctl = nullptr; l->live = false; l->rssi = 0; l->err = "Reconnecting…"; l->lostAt = millis(); l->tries = 0; listDirty = true;
-      Serial.printf("Lost %s\n", l->name.c_str());
+      hlog("Lost %s\n", l->name.c_str());
     }
     if (!l->ctl) anyLost = true;
     bool settingUp = l->kind == Kind::SmallRig && (l->unprovisioned || !l->configured) && l->tries < 6;
     if (!l->ctl && !scanning && (settingUp || !studionet::hotspotBusy()) && millis() - l->lastTry > (settingUp ? 4000 : retryWait(l))) {
       l->lastTry = millis(); l->tries++;
-      Serial.printf("Connecting %s…\n", l->name.c_str());
+      hlog("Connecting %s…\n", l->name.c_str());
       if (l->kind == Kind::SmallRig) connectSmallRig(l); else connectNeewer(l);
       listDirty = true;
-      if (l->ctl) { l->tries = 0; Serial.printf("Connected %s\n", l->name.c_str()); }
+      if (l->ctl) { l->tries = 0; hlog("Connected %s\n", l->name.c_str()); }
       l->lastTry = millis();
       listDirty = true;
       break;  // one blocking connect per loop pass, keeps the web side responsive
@@ -904,12 +940,12 @@ void loop() {
   if (scanReady) { scanReady = false; ws.textAll(scanJson); }
   static uint32_t lastHello = 0;  // keeps the hub's Wi-Fi signal fresh in the app
   if (millis() - lastHello > 15000) { lastHello = millis(); if (ws.count()) ws.textAll(helloJson()); }
-  if (apRestartAt && (int32_t)(millis() - apRestartAt) > 0) { apRestartAt = 0; startAp(); Serial.println("Hotspot restarted with the new password"); }
+  if (apRestartAt && (int32_t)(millis() - apRestartAt) > 0) { apRestartAt = 0; startAp(); hlog("Hotspot restarted with the new password" "\n"); }
   if (joining.length()) {
     if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == joining) { joining = ""; ws.textAll(helloJson()); }
     else if (millis() - joinStart > 20000) { joinFailed = joining; joining = ""; ws.textAll(helloJson()); }
   }
   static wl_status_t lastWifi = WL_IDLE_STATUS;
-  if (WiFi.status() != lastWifi) { lastWifi = WiFi.status(); ws.textAll(helloJson()); if (lastWifi == WL_CONNECTED) Serial.printf("On %s as %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str()); }
+  if (WiFi.status() != lastWifi) { lastWifi = WiFi.status(); ws.textAll(helloJson()); if (lastWifi == WL_CONNECTED) hlog("On %s as %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str()); }
   delay(2);
 }
