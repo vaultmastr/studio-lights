@@ -17,6 +17,7 @@
 #include <StudioNet.h>
 #include <HTTPUpdate.h>
 #include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include <vector>
 #include <map>
 #include "mbedtls/ecdh.h"
@@ -83,6 +84,7 @@ struct Lock { Lock() { xSemaphoreTake(mtx, portMAX_DELAY); } ~Lock() { xSemaphor
 static SemaphoreHandle_t meshMtx;
 struct MeshLock { MeshLock() { xSemaphoreTakeRecursive(meshMtx, portMAX_DELAY); } ~MeshLock() { xSemaphoreGiveRecursive(meshMtx); } };
 
+static uint32_t lastUserCmd = 0;
 static volatile bool listDirty = true, saveDirty = false, scanning = false, scanRequested = false, updateRequested = false;
 static uint32_t saveAt = 0, lastScan = 0;
 struct Found { std::string addr; uint8_t type; std::string name; bool neewer, srNew, srProxy; std::string svcData; };
@@ -313,6 +315,7 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
   JsonDocument m;
   if (deserializeJson(m, data, len)) return;
   String t = m["t"] | "";
+  if (t != "ping" && t != "hello") lastUserCmd = millis();
   if (t == "scan") { scanRequested = true; return; }
   if (t == "update") { updateRequested = true; return; }
   if (t == "wifiscan") { requestScan(); return; }
@@ -485,10 +488,10 @@ static void absorbFound() {
 
 // ---------- notifications ----------
 // NimBLE delivers notifications on its own task; they're queued and handled in loop().
-struct Rx { Light *l; uint8_t len; uint8_t d[64]; };
+struct Rx { Light *l; uint16_t len; uint8_t d[256]; };  // big enough for a whole notification at any MTU
 static QueueHandle_t rxq;
 static void onNotify(Light *l, uint8_t *data, size_t len) {
-  Rx r; r.l = l; r.len = (uint8_t)min(len, sizeof(r.d)); memcpy(r.d, data, r.len);
+  Rx r; r.l = l; r.len = (uint16_t)min(len, sizeof(r.d)); memcpy(r.d, data, r.len);
   xQueueSend(rxq, &r, 0);
 }
 struct Inbox { Light *l; uint16_t src; bool akf; Bytes access; };
@@ -550,6 +553,7 @@ static bool drainRx(Light *want, Bytes *prov, uint32_t ms) {
       { Lock lk; for (auto *x : lights) if (x == l) live = true; }
       if (!live) continue;
       uint8_t type; Bytes data;
+      if (prov) hlog("%s notify %u bytes, header %02x\n", l->name.c_str(), (unsigned)r.len, r.len ? r.d[0] : 0);
       if (!l->reasm.feed(Bytes(r.d, r.d + r.len), type, data)) continue;
       if (type == 0) onNetworkPdu(l, data);
       else if (type == 3 && prov && l == want) { *prov = data; return true; }
@@ -584,6 +588,7 @@ static bool provision(Light *l) {
   if (!out->subscribe(true, [l](NimBLERemoteCharacteristic *, uint8_t *d, size_t n, bool) { onNotify(l, d, n); })) { l->err = "Couldn't start pairing"; return false; }
   l->reasm = mesh::Reasm();
   auto send = [&](uint8_t type, const Bytes &params) {
+    hlog("%s prov -> %s (%u bytes)\n", l->name.c_str(), PSTEP[type], (unsigned)params.size() + 1);
     if (srWrite(l, in, 3, mesh::cat({{type}, params}))) return true;
     bool up = l->client && l->client->isConnected();
     l->err = String("Pairing stopped at ") + PSTEP[type] + (up ? " (couldn't send to the light)" : " (the light dropped the Bluetooth link)") + ". Retrying.";
@@ -593,6 +598,7 @@ static bool provision(Light *l) {
   auto recv = [&](uint8_t type, Bytes &outp) -> bool {
     Bytes d;
     if (!drainRx(l, &d, 15000)) { l->err = String("Pairing stopped (no ") + PSTEP[type] + " from the light" + (l->client && l->client->isConnected() ? "" : ", link dropped") + "). Retrying."; hlog("%s: %s\n", l->name.c_str(), l->err.c_str()); return false; }
+    hlog("%s prov <- type %d (%u bytes)\n", l->name.c_str(), d.empty() ? -1 : d[0], (unsigned)d.size());
     if (!d.empty() && d[0] == 0x09) { l->err = "The light refused pairing (error " + String(d.size() > 1 ? d[1] : 0) + "). Reset it."; return false; }
     if (d.empty() || d[0] != type) { l->err = "Pairing: unexpected reply"; return false; }
     outp = mesh::sub(d, 1); return true;
@@ -728,6 +734,7 @@ static void connectSmallRigInner(Light *l) {
   setStep(l, l->unprovisioned ? "Pairing · step 1 of 4" : "Connecting…", l->unprovisioned ? 0.2 : -1);
   if (!bleConnect(l)) { if (l->client) l->err = "Not reachable (off, out of range, or held by SmallGoGo)"; l->progress = -1; return; }
   bool hasProv = l->client->getService(UUID_PROV) != nullptr, hasProxy = l->client->getService(UUID_PROXY) != nullptr;
+  hlog("%s connected (MTU %u, pairing service %s, proxy %s)\n", l->name.c_str(), (unsigned)l->client->getMTU(), hasProv ? "yes" : "no", hasProxy ? "yes" : "no");
   if (hasProv && !(l->unicast && l->configured && hasProxy)) {
     // Unpaired (or reset): pair it to the hub's network, then it restarts as a mesh proxy.
     if (!provision(l)) { l->client->disconnect(); l->progress = -1; markSave(); return; }
@@ -813,6 +820,33 @@ static void writerTask(void *) {
 }
 
 // ---------- over-the-air update from GitHub ----------
+static void runUpdate();
+// Automatic updates: once the hub is online, check GitHub for a newer build shortly after start
+// and then every 30 minutes, and install it when nobody has touched the lights for 5 minutes and
+// nothing is pairing. The Update hub button still works any time.
+static String latestVersion() {
+  WiFiClientSecure c; c.setInsecure(); c.setTimeout(10);
+  HTTPClient h; h.setTimeout(10000);
+  if (!h.begin(c, String(OTA_BASE) + "manifest.json")) return "";
+  String v;
+  if (h.GET() == 200) { JsonDocument d; if (!deserializeJson(d, h.getString())) v = d["version"] | ""; }
+  h.end(); return v;
+}
+static void autoUpdate() {
+  static uint32_t lastCheck = 0; static bool checked = false; static String pendingVer;
+  if (WiFi.status() != WL_CONNECTED || String(FW_VERSION) == "dev") return;
+  uint32_t now = millis();
+  if (!checked ? now > 90000 : now - lastCheck > 30UL * 60 * 1000) {
+    checked = true; lastCheck = now;
+    String v = latestVersion();
+    pendingVer = (v.length() && v != FW_VERSION) ? v : "";
+    hlog("Update check: running %s, latest %s\n", FW_VERSION, v.length() ? v.c_str() : "(couldn't check)");
+  }
+  if (!pendingVer.length() || now - lastUserCmd < 5UL * 60 * 1000) return;
+  for (auto *l : lights) if (l->kind == Kind::SmallRig && (l->unprovisioned || !l->configured) && l->tries < 6 && !l->forgotten) return;  // pairing
+  hlog("Installing update %s by itself\n", pendingVer.c_str());
+  pendingVer = ""; runUpdate();
+}
 static void runUpdate() {
   if (WiFi.status() != WL_CONNECTED) { wsMsg("update", "The hub isn't on a Wi-Fi with internet. Add your van Wi-Fi first (Hub settings > Van Wi-Fi).", true); return; }
   wsMsg("update", "Updating. Lights pause for about a minute, then come back by themselves.");
@@ -846,7 +880,7 @@ void setup() {
   delay(200);
   mtx = xSemaphoreCreateMutex();
   meshMtx = xSemaphoreCreateRecursiveMutex();
-  rxq = xQueueCreate(48, sizeof(Rx));
+  rxq = xQueueCreate(32, sizeof(Rx));
   studionet::begin("studiolights", true);
   NimBLEDevice::init("StudioLightsHub");
   NimBLEDevice::setPower(ESP_PWR_LVL_P9);
@@ -898,6 +932,7 @@ void loop() {
   drainRx(nullptr, nullptr, 0);
   inbox.clear();
   if (updateRequested) { updateRequested = false; runUpdate(); }
+  autoUpdate();
   if (scanRequested) { scanRequested = false; if (!scanning) { foreign.clear(); pairedNew = false; userScan = true; } startScan(); }
   scanReport();
 
