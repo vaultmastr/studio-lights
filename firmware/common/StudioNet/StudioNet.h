@@ -15,6 +15,7 @@
 #include <LittleFS.h>
 #include <ESPAsyncWebServer.h>
 #include <DNSServer.h>
+#include <vector>
 
 namespace studionet {
 
@@ -34,6 +35,7 @@ button{background:#ffb547;color:#1a1205;font-weight:600;border:0}small{color:#99
 <h2>%HOST% setup</h2><form method=post action=/setup>
 <label>Studio Wi-Fi name (optional)<input name=ssid value="%SSID%"></label>
 <label>Wi-Fi password<input name=pass type=password placeholder="leave blank to keep current"></label>
+<label style="display:flex;gap:8px;align-items:center"><input type=checkbox name=hotspot style="width:auto;margin:0"> This is my phone's Personal Hotspot</label>
 <label>Device name (becomes NAME.local)<input name=host value="%HOST%" pattern="[a-z0-9-]+" required></label>
 <button>Save and restart</button></form><small>%INFO%</small></body></html>)HTML";
 
@@ -47,6 +49,56 @@ inline String setupPage() {
   return s;
 }
 
+// Saved Wi-Fi networks, tried in order (a phone's Personal Hotspot first). Stored as JSON in NVS.
+struct Net { String ssid, pass; bool hotspot; };
+inline std::vector<Net> nets;
+inline void loadNets() {
+  nets.clear();
+  String raw = prefs.getString("nets", "");
+  // "ssid\tpass\thotspot\n" per network; the old single network is migrated.
+  int i = 0;
+  while (i < (int)raw.length()) {
+    int e = raw.indexOf('\n', i); if (e < 0) e = raw.length();
+    String line = raw.substring(i, e); i = e + 1;
+    int t1 = line.indexOf('\t'), t2 = line.indexOf('\t', t1 + 1);
+    if (t1 < 1 || t2 < 0) continue;
+    nets.push_back({line.substring(0, t1), line.substring(t1 + 1, t2), line.substring(t2 + 1) == "1"});
+  }
+  String old = prefs.getString("ssid", "");
+  if (!raw.length() && old.length()) nets.push_back({old, prefs.getString("pass", ""), false});
+}
+inline void saveNets() {
+  String raw;
+  for (auto &n : nets) raw += n.ssid + "\t" + n.pass + "\t" + (n.hotspot ? "1" : "0") + "\n";
+  prefs.putString("nets", raw); prefs.remove("ssid"); prefs.remove("pass");
+}
+inline void addNet(const String &ssid, const String &pass, bool hotspot) {
+  String keep = pass;
+  for (size_t i = 0; i < nets.size(); i++) if (nets[i].ssid == ssid) { if (!keep.length()) keep = nets[i].pass; nets.erase(nets.begin() + i); break; }
+  Net n{ssid, keep, hotspot};
+  if (hotspot) nets.insert(nets.begin(), n); else nets.push_back(n);
+  saveNets();
+}
+inline void removeNet(const String &ssid) {
+  for (size_t i = 0; i < nets.size(); i++) if (nets[i].ssid == ssid) { nets.erase(nets.begin() + i); break; }
+  saveNets();
+}
+inline String joinedSsid;
+// iPhone Personal Hotspot hands out 172.20.10.x; the hub always takes .9 there, so it's
+// at http://172.20.10.9 even when studiolights.local doesn't resolve on the hotspot.
+inline void beginNet(const Net &n) {
+  if (n.hotspot) WiFi.config(IPAddress(172, 20, 10, 9), IPAddress(172, 20, 10, 1), IPAddress(255, 255, 255, 240), IPAddress(172, 20, 10, 1));
+  else WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
+  WiFi.begin(n.ssid.c_str(), n.pass.c_str());
+  joinedSsid = n.ssid;
+  Serial.printf("Joining Wi-Fi '%s'%s\n", n.ssid.c_str(), n.hotspot ? " (phone hotspot, 172.20.10.9)" : "");
+}
+// Pick the first saved network that's on air from a scan result.
+inline int pickNet(int found) {
+  for (size_t k = 0; k < nets.size(); k++)
+    for (int i = 0; i < found; i++) if (WiFi.SSID(i) == nets[k].ssid) return (int)k;
+  return -1;
+}
 inline bool joinWifi(const String &ssid, const String &pass, int tries) {
   WiFi.begin(ssid.c_str(), pass.c_str());
   Serial.printf("Joining Wi-Fi '%s'", ssid.c_str());
@@ -54,6 +106,23 @@ inline bool joinWifi(const String &ssid, const String &pass, int tries) {
   Serial.println(WiFi.status() == WL_CONNECTED ? " OK" : " not found");
   return WiFi.status() == WL_CONNECTED;
 }
+inline bool hubMode = false;
+inline uint32_t lastJoinTry = 0;
+// Hub: keep trying saved networks in the background (scan, join the best one on air).
+inline void keepJoined() {
+  if (!hubMode || nets.empty()) return;
+  if (WiFi.status() == WL_CONNECTED) { lastJoinTry = millis(); return; }
+  int sc = WiFi.scanComplete();
+  if (sc >= 0) {
+    int k = pickNet(sc); WiFi.scanDelete();
+    if (k >= 0) beginNet(nets[k]);
+    lastJoinTry = millis();
+    return;
+  }
+  if (sc == WIFI_SCAN_RUNNING) return;
+  if (millis() - lastJoinTry > 20000) { lastJoinTry = millis(); WiFi.scanNetworks(true); }
+}
+inline void reconnectNow() { lastJoinTry = 0; WiFi.disconnect(false); }
 
 inline void begin(const char *defaultHost, bool alwaysAp) {
   prefs.begin("studionet", false);
@@ -68,7 +137,17 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
     WiFi.softAP(FIELD_SSID, FIELD_PASS);
     apMode = true;
     Serial.printf("Hotspot '%s' (password %s): http://192.168.4.1/\n", FIELD_SSID, FIELD_PASS);
-    if (ssid.length()) joinWifi(ssid, pass, 30);
+    hubMode = true;
+    loadNets();
+    if (!nets.empty()) {
+      int found = WiFi.scanNetworks(false);
+      int k = pickNet(found); WiFi.scanDelete();
+      if (k >= 0) {
+        beginNet(nets[k]);
+        for (int i = 0; i < 30 && WiFi.status() != WL_CONNECTED; i++) delay(500);
+      }
+      lastJoinTry = millis();
+    }
   } else {
     WiFi.mode(WIFI_STA);
     bool ok = false;
@@ -103,20 +182,37 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
 
   server.on("/setup", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/html", setupPage()); });
   server.on("/setup", HTTP_POST, [](AsyncWebServerRequest *r) {
-    if (r->hasParam("ssid", true)) prefs.putString("ssid", r->getParam("ssid", true)->value());
-    if (r->hasParam("pass", true) && r->getParam("pass", true)->value().length())
-      prefs.putString("pass", r->getParam("pass", true)->value());
+    if (hubMode) {
+      String ss = r->hasParam("ssid", true) ? r->getParam("ssid", true)->value() : "";
+      if (ss.length()) addNet(ss, r->hasParam("pass", true) ? r->getParam("pass", true)->value() : "", r->hasParam("hotspot", true));
+    } else {
+      if (r->hasParam("ssid", true)) prefs.putString("ssid", r->getParam("ssid", true)->value());
+      if (r->hasParam("pass", true) && r->getParam("pass", true)->value().length())
+        prefs.putString("pass", r->getParam("pass", true)->value());
+    }
     if (r->hasParam("host", true) && r->getParam("host", true)->value().length())
       prefs.putString("host", r->getParam("host", true)->value());
     r->send(200, "text/html", "<body style='font:16px system-ui;background:#111;color:#eee;padding:30px'>Saved. Restarting…</body>");
     delay(300);
     ESP.restart();
   });
+  if (alwaysAp) {
+    // Phones check for a captive portal when joining. Answer like the real internet does, so iOS and
+    // Android don't pop up the mini browser or drop the network for having "no internet".
+    static const char *APPLE_OK = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>";
+    for (const char *p : {"/hotspot-detect.html", "/library/test/success.html", "/success.html"})
+      server.on(p, HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/html", APPLE_OK); });
+    for (const char *p : {"/generate_204", "/gen_204"})
+      server.on(p, HTTP_GET, [](AsyncWebServerRequest *r) { r->send(204); });
+    server.on("/connecttest.txt", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", "Microsoft Connect Test"); });
+    server.on("/ncsi.txt", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", "Microsoft NCSI"); });
+  }
   server.addHandler(&ws);
   server.serveStatic("/", LittleFS, "/").setDefaultFile("index.html");
   server.onNotFound([](AsyncWebServerRequest *r) {
     if (r->method() == HTTP_OPTIONS) return r->send(204);
-    if (apMode) return r->redirect("http://192.168.4.1/");  // captive portal: any URL opens the app
+    if (hubMode) return r->send(200, "text/html", "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>");
+    if (apMode) return r->redirect("http://192.168.4.1/");  // node setup hotspot: any URL opens setup
     r->send(404, "text/plain", "Not found");
   });
 }
@@ -126,6 +222,7 @@ inline void start() { server.begin(); }
 inline void loop() {
   static uint32_t last = 0;
   if (apMode) dns.processNextRequest();
+  keepJoined();
   if (millis() - last > 1000) { last = millis(); ws.cleanupClients(); }
 }
 

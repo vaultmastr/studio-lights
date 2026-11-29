@@ -1,0 +1,24 @@
+# Compiles the hub firmware on branches other than main (main builds and publishes in pages.yml).
+name: Hub firmware check
+on:
+  push:
+    branches-ignore: [main]
+    paths: ['firmware/**', '.github/workflows/hub-check.yml']
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('firmware/hub/platformio.ini') }}
+      - name: Mesh crypto vs Bluetooth spec samples
+        run: g++ -std=c++17 -Wno-deprecated-declarations -Ifirmware/hub/src firmware/hub/test/native.cpp -lcrypto -o /tmp/t && /tmp/t
+      - name: Build hub firmware
+        run: |
+          pip install -q platformio
+          cd firmware/hub && PLATFORMIO_BUILD_FLAGS='-DFW_VERSION=\"check\"' pio run
