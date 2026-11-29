@@ -211,6 +211,8 @@ function keepConnected(Cls) {
     if (this.connecting) return;
     this.connecting = true; this.wanted = true; clearTimeout(this.retryT);
     try { await connectOnce.call(this); } finally { this.connecting = false; }
+    // Cancel pressed while it was still connecting: let go of whatever came up.
+    if (this.cancelled) { this.ctl = null; this.link = null; try { this.device.gatt.disconnect(); } catch {} this.setStatus('off', ''); return; }
     render(this);
     if (this.isUp()) { this.tries = 0; this.retrying = false; this.why = ''; }
     else if (this.wanted && !this.fatal) this.retryLater();
@@ -310,7 +312,7 @@ async function addBleLight(showAll = false, kind = 'neewer') {
     const half = isSr && !lights.has(id) && [...lights.values()].find((x) => x.needsRepick);
     if (half) { saved = { name: half.name, state: half.state }; if (selected === half) selected = null; half.forget(); half.el?.remove(); }
     const l = lights.get(id) || (isSr ? new SmallRigLight(device, saved) : new BleNeewerLight(device, saved));
-    lights.set(id, l); render(l); isSr ? saveSr() : saveBle(); refreshEmpty(); hideNotice(); l.tries = 0; l.fatal = false; l.connect();
+    lights.set(id, l); render(l); isSr ? saveSr() : saveBle(); refreshEmpty(); hideNotice(); l.tries = 0; l.fatal = false; l.cancelled = false; l.connect();
     if (!selected) select(l, false);
   } catch (e) { notice('Could not add that light: ' + e.message, true); }
 }
@@ -508,242 +510,295 @@ function addHub(addr) {
 }
 
 // ---------- rendering ----------
-// Phone: a list of compact cards; tap one for its full controls. Laptop: list and controls side by side.
+// Built from the Claude Design canvas. Phone: one screen at a time (list, light, settings).
+// Laptop: the list beside the selected light.
 const CCT_PRESETS = [2700, 3200, 4300, 5600, 6500];
-const COLOUR_PRESETS = [[0, 100, 'Red'], [30, 100, 'Orange'], [50, 100, 'Yellow'], [130, 100, 'Green'], [190, 100, 'Cyan'], [225, 100, 'Blue']];
-const HUE_NAMES = [[15, 'Red'], [40, 'Orange'], [65, 'Yellow'], [160, 'Green'], [200, 'Cyan'], [255, 'Blue'], [290, 'Purple'], [335, 'Magenta'], [361, 'Red']];
-const colourName = (h, sat) => (sat < 25 ? 'White' : HUE_NAMES.find(([lim]) => h < lim)[1]);
+const COLOUR_PRESETS = [['Red', 0], ['Amber', 35], ['Green', 120], ['Cyan', 180], ['Blue', 215], ['Magenta', 300]];
 const isDirect = (l) => l instanceof BleNeewerLight || l instanceof SmallRigLight;
-let selected = null;
-const wide = matchMedia('(min-width: 980px)');
-
-function rgbOf(s) {
-  if (s.mode === 'hsi') {
-    const h = s.hue / 60, c = s.sat / 100, x = c * (1 - Math.abs((h % 2) - 1));
-    const [r, g, b] = h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] : h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x];
-    return [r, g, b].map((v) => Math.round(255 * (v + 1 - c)));
-  }
-  return kelvinToRgb(s.cct);
-}
-const lum = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
-
-// What a light's card says about itself: one line under the name, and a box when something needs saying.
-function stateOf(l) {
-  const s = l.state;
-  if (l.needsPick) return { dot: 'x', line: 'Browser forgot it', box: null };
-  if (l.needsRepick) return { dot: 'w', line: 'Almost paired', box: { kind: 'w', text: l.error, act: 'Pick it again', run: () => addBleLight(false, 'smallrig') } };
-  if (l.status === 'ok') {
-    const line = !s.on ? 'Off' : `${s.mode === 'hsi' && l.caps.rgb ? colourName(s.hue, s.sat) : clampK(l, s.cct) + 'K'} · ${s.bri}%`;
-    return { dot: 'ok', line, box: l.error ? { kind: 'w', text: l.error } : null };
-  }
-  if (l.status === 'wait') {
-    if (l.progress != null) return { dot: 'w', line: l.error || 'Pairing…', box: null, prog: l.progress };
-    return { dot: 'w', line: l.error || 'Connecting…', box: { kind: 'w', spin: true, text: /Reconnect/.test(l.error) ? 'Light dropped out. Coming back by itself.' : (l.error || 'Connecting…') } };
-  }
-  if (l.retrying) return { dot: 'x', line: 'Not reachable', box: { kind: 'e', text: l.error + (l.why ? ` (${l.why})` : ''), act: 'Try now', run: () => retryNow(l) } };
-  if (l.fatal && l instanceof SmallRigLight) return { dot: 'e', line: 'Not paired', box: { kind: 'e', text: l.error, act: 'Pair again', run: () => retryNow(l) } };
-  return { dot: 'x', line: l.parked ? 'Paused' : 'Not connected', box: l.error ? { kind: 'e', text: l.error, act: isDirect(l) && !l.parked ? 'Try now' : null, run: () => retryNow(l) } : null };
-}
-function retryNow(l) { l.tries = 0; l.fatal = false; l.pairFails = 0; l.connect(); }
+const D = (id) => document.getElementById(id);
+let selected = null, view = 'list';
+const wide = matchMedia('(min-width: 900px)');
 const clampK = (l, k) => Math.max(l.caps.cctMin, Math.min(l.caps.cctMax, k));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+function swatchOf(s) {
+  if (s.mode === 'hsi') return `hsl(${s.hue} 100% ${100 - s.sat / 2}%)`;
+  return `rgb(${kelvinToRgb(s.cct)})`;
+}
+function brandOf(l) {
+  if (l.brand) return l.brand;
+  if (l instanceof BleNeewerLight || l.needsPick === 'ble') return 'Neewer';
+  if (l instanceof SmallRigLight || l.needsPick === 'sr') return 'SmallRig';
+  if (l instanceof HubLight) return l.kind === 'rc60b' ? 'RC 60B' : 'ESP32 Hub';
+  return 'Light';
+}
+const modeOf = (l) => (l.state.mode === 'hsi' && l.caps.rgb ? `Hue ${l.state.hue}°` : clampK(l, l.state.cct) + 'K');
+
+// Status label, colour and the one thing to do about it. Always a text label, never colour alone.
+const ICON = {
+  spin: '<span class="spin" aria-hidden="true"></span>',
+  recon: '<svg class="spinR" aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-2.2-5.1"/><path d="M17 3v4h-4"/></svg>',
+};
+function stateOf(l) {
+  const n = l.name, retry = () => retryNow(l);
+  if (l.needsPick) return { label: 'Forgotten', c: 'bad', text: `Your browser forgot ${n} when the page reloaded. One tap brings it back.`, act: 'Reconnect', run: repickNext, acc: true };
+  if (l.needsRepick) return { label: 'Almost paired', c: 'conn', text: l.error, act: 'Pick it again', run: () => addBleLight(false, 'smallrig'), acc: true };
+  if (l.status === 'ok') return { ok: true, label: 'Connected', c: 'ok', text: l.error || '' };
+  if (l.status === 'wait' && /Reconnect/.test(l.error)) return { big: 'recon', label: 'Reconnecting', c: 'recon', text: 'Signal dropped. Trying again automatically.', act: 'Retry now', run: retry, acc: true };
+  if (l.status === 'wait' && l.progress != null) return { big: 'spin', label: 'Pairing', c: 'conn', text: l.error, prog: l.progress, act: 'Cancel', run: () => cancelConnect(l) };
+  if (l.retrying) return { label: 'Out of range', c: 'bad', dim: true, text: l.connecting ? `Looking for ${n}…` : `Can't reach ${n}. Move closer, then scan.`, act: 'Scan again', run: retry, acc: true };
+  if (l.status === 'wait') return { big: 'spin', label: 'Connecting', c: 'conn', text: l.error && !/^Connecting/.test(l.error) ? l.error : `Finding ${n}. Keep the phone near the light.`, act: 'Cancel', run: () => cancelConnect(l) };
+  if (l.fatal && l instanceof SmallRigLight) return { label: 'Not paired', c: 'bad', dim: true, text: l.error, act: 'Pair again', run: retry, acc: true };
+  if (l.fatal && l instanceof BleNeewerLight) return { label: 'Not a Neewer', c: 'bad', dim: true, text: l.error, act: 'Open settings', run: () => openLight(l, 'settings') };
+  if (l.parked) return { label: 'Paused', c: 'mut', dim: true, text: 'Let go while the app was in the background. Comes back when you open the app.' };
+  if (l.cancelled) return { label: 'Not connected', c: 'mut', dim: true, text: '', act: 'Connect', run: retry };
+  return { label: l instanceof HubLight ? 'Hub offline' : 'Not connected', c: 'bad', dim: true, text: l.error, act: isDirect(l) ? 'Try now' : null, run: retry };
+}
+function retryNow(l) { l.tries = 0; l.fatal = false; l.pairFails = 0; l.cancelled = false; l.wanted = true; l.connect?.(); }
+function cancelConnect(l) {
+  l.cancelled = true; l.wanted = false; l.fatal = true; clearTimeout(l.retryT);
+  try { l.device?.gatt.disconnect(); } catch {}
+  l.progress = null; l.retrying = false; l.setStatus('off', '');
+}
+const canSwitch = (l) => l.editable && !l.needsPick && !l.retrying && !(l.status === 'off' && (l.fatal || l.parked || l.cancelled));
+
+// The text and button under a card or the light's header. Rebuilt only when it changes, so a
+// button never disappears under a finger while sliders re-render.
+function paintFix(box, st) {
+  const show = !!(st.text || st.act);
+  box.hidden = !show; if (!show) return;
+  const key = [st.text, st.act, st.acc].join('|');
+  if (box.dataset.k !== key) {
+    box.dataset.k = key; box.innerHTML = '';
+    const pg = document.createElement('div'); pg.className = 'prog'; pg.innerHTML = '<i></i>'; box.append(pg);
+    if (st.text) { const p = document.createElement('p'); p.textContent = st.text; box.append(p); }
+    if (st.act) { const b = document.createElement('button'); b.className = 'btn' + (st.acc ? ' acc' : ''); b.textContent = st.act; box.append(b); }
+  }
+  const pg = box.querySelector('.prog'); pg.hidden = st.prog == null;
+  if (st.prog != null) pg.firstChild.style.width = Math.round(st.prog * 100) + '%';
+  const b = box.querySelector('button'); if (b) b.onclick = (e) => { e.stopPropagation(); st.run(); };
+}
+function paintStat(el, st) {
+  el.style.setProperty('--c', `var(--${st.c})`);
+  el.lastElementChild.textContent = st.label;
+}
+function paintTog(b, on, enabled, label) {
+  b.setAttribute('aria-pressed', String(!!on)); b.disabled = !enabled; b.setAttribute('aria-label', label);
+}
 
 function render(l) {
   if (!l.el) {
     l.el = $('#tplLight').content.firstElementChild.cloneNode(true);
-    bindCard(l);
+    $('.open', l.el).onclick = () => openLight(l);
+    $('.tog', l.el).onclick = () => { if (canSwitch(l)) { l.set({ on: !l.state.on }); } };
     $('#lights').append(l.el);
   }
-  const el = l.el, s = l.state, st = stateOf(l), rgb = rgbOf(s);
+  const el = l.el, s = l.state, st = stateOf(l), on = s.on && !st.dim && !l.needsPick;
   $('.nm', el).textContent = l.name;
-  $('.st', el).textContent = st.line;
-  $('.dot', el).className = 'dot ' + st.dot;
-  const sw = $('.sw', el);
-  sw.style.background = s.on ? `rgb(${rgb})` : '#2a2b2e';
-  sw.style.boxShadow = s.on && l.status === 'ok' ? `0 0 ${10 + s.bri * 0.25}px rgb(${rgb} / .55), inset 0 0 0 2px #ffffff22` : 'inset 0 0 0 2px #ffffff22';
-  $('.power', el).checked = !!s.on;
-  el.classList.toggle('off', !s.on || l.status !== 'ok');
-  el.classList.toggle('sel', l === selected);
-  const bar = $('.briBar', el);
-  if (!l.dragging) bar.value = s.bri;
-  bar.style.setProperty('--p', s.bri + '%');
-  $('.barV', el).textContent = s.bri + '%';
-  bar.disabled = $('.power', el).disabled = !l.editable;
-  paintBox($('.state', el), st.box);
-  const pg = $('.prog', el); pg.hidden = st.prog == null; if (st.prog != null) pg.firstElementChild.style.width = Math.round(st.prog * 100) + '%';
+  $('.bm', el).textContent = st.big ? brandOf(l) : `${brandOf(l)} · ${modeOf(l)}`;
+  const sw = $('.sw', el); sw.style.background = swatchOf(s); sw.style.opacity = on && st.ok ? 1 : 0.3;
+  paintStat($('.stat', el), st);
+  $('.stat', el).hidden = !!st.big;
+  const big = $('.bigst', el); big.hidden = !st.big;
+  if (st.big) { big.style.setProperty('--c', `var(--${st.c})`); big.innerHTML = ICON[st.big]; big.append(st.label); }
+  const pct = $('.pct', el); pct.hidden = !!st.big; pct.textContent = on ? s.bri + '%' : 'OFF'; pct.style.color = on ? '' : 'var(--mut)';
+  const tog = $('.tog', el); tog.hidden = !!st.big; paintTog(tog, on, canSwitch(l), `${l.name} on or off`);
+  $('.open', el).setAttribute('aria-label', `${l.name}, ${brandOf(l)}, ${st.label}${st.big ? '' : ', ' + (on ? s.bri + '%' : 'off')}. Open controls`);
+  el.classList.toggle('sel', l === selected && wide.matches);
+  paintFix($('.fix', el), st.ok ? { text: st.text } : st);
   if (l === selected) renderDetail();
   refreshEmpty();
 }
-function paintBox(box, b) {
-  box.hidden = !b; if (!b) return;
-  box.className = 'state ' + b.kind;
-  box.querySelector('.spin').hidden = !b.spin;
-  box.querySelector('.stT').textContent = b.text || '';
-  const a = box.querySelector('.a'); a.hidden = !b.act; a.textContent = b.act || ''; a.onclick = (e) => { e.stopPropagation(); b.run(); };
+
+// ---------- faders: drag or tap anywhere on the track ----------
+function fader(el, o) {
+  const fromX = (x) => {
+    const r = el.getBoundingClientRect(), f = clamp((x - r.left) / r.width, 0, 1);
+    return clamp(Math.round((o.min() + f * (o.max() - o.min())) / o.step) * o.step, o.min(), o.max());
+  };
+  const off = () => el.getAttribute('aria-disabled') === 'true';
+  el.addEventListener('pointerdown', (e) => {
+    if (off()) return;
+    el.setPointerCapture(e.pointerId); el.dragging = true; o.start?.(); o.set(fromX(e.clientX));
+  });
+  el.addEventListener('pointermove', (e) => { if (el.dragging) o.set(fromX(e.clientX)); });
+  const up = () => { if (el.dragging) { el.dragging = false; o.end?.(); } };
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('lostpointercapture', up);
+  el.addEventListener('keydown', (e) => {
+    const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 10, PageDown: -10 }[e.key];
+    if (d == null || off()) return;
+    e.preventDefault(); o.set(clamp(o.get() + d * o.step, o.min(), o.max()));
+  });
 }
-function bindCard(l) {
-  const el = l.el;
-  $('.power', el).onchange = (e) => l.set({ on: e.target.checked });
-  const bar = $('.briBar', el);
-  bar.addEventListener('pointerdown', () => (l.dragging = true));
-  bar.addEventListener('input', () => l.set({ bri: +bar.value, ...(l.state.on ? {} : { on: true }) }));
-  bar.addEventListener('change', () => { l.dragging = false; render(l); });
-  el.addEventListener('click', (e) => { if (!e.target.closest('input,label,button')) select(l, true); });
+function paintFader(el, v, min, max, text, disabled = false) {
+  const p = max > min ? ((v - min) / (max - min)) * 100 : 0;
+  const f = el.querySelector('.fill') || el.querySelector('.handle');
+  if (f.classList.contains('fill')) f.style.width = p + '%'; else f.style.left = p + '%';
+  el.setAttribute('aria-valuenow', v); el.setAttribute('aria-valuemin', min); el.setAttribute('aria-valuemax', max);
+  el.setAttribute('aria-valuetext', text); el.setAttribute('aria-disabled', String(disabled)); el.tabIndex = disabled ? -1 : 0;
 }
 
-// ---------- one light, full controls ----------
-const D = (id) => document.getElementById(id);
-function select(l, open) {
-  const prev = selected; selected = l;
-  prev?.el?.classList.remove('sel'); l?.el?.classList.add('sel');
+// ---------- screens ----------
+function setView(v, push = false) {
+  if (push && !wide.matches) history.pushState({ v }, '');
+  view = v;
+  document.body.classList.toggle('v-light', v === 'light');
+  document.body.classList.toggle('v-settings', v === 'settings');
+  D('vLight').hidden = v === 'settings'; D('vSettings').hidden = v !== 'settings';
+  if (v === 'settings') fillSettings();
+  for (const l of lights.values()) l.el?.classList.toggle('sel', l === selected && wide.matches);
   renderDetail();
-  if (open && !wide.matches) {
-    if (!document.body.classList.contains('detailOpen')) history.pushState({ detail: 1 }, '');
-    document.body.classList.add('detailOpen'); scrollTo(0, 0);
-  }
+  if (!wide.matches) scrollTo(0, 0);
 }
-function closeDetail() { document.body.classList.remove('detailOpen'); }
-addEventListener('popstate', closeDetail);
-D('dBack').onclick = () => (history.state?.detail ? history.back() : closeDetail());
-wide.addEventListener('change', () => { if (wide.matches) closeDetail(); renderDetail(); });
+function openLight(l, v = 'light') {
+  selected = l;
+  if (v === 'settings' && view === 'list' && !wide.matches) setView('light', true);
+  setView(v, true);
+}
+function select(l) { selected = l; renderDetail(); for (const x of lights.values()) x.el?.classList.toggle('sel', x === selected && wide.matches); }
+const goBack = () => (history.state?.v ? history.back() : setView(view === 'settings' ? 'light' : 'list'));
+addEventListener('popstate', () => setView(history.state?.v || (wide.matches ? 'light' : 'list')));
+D('dBack').onclick = goBack;
+D('sBack').onclick = () => (wide.matches ? setView('light') : goBack());
+D('dGear').onclick = () => selected && openLight(selected, 'settings');
+wide.addEventListener('change', () => setView(wide.matches ? (view === 'settings' ? 'settings' : 'light') : 'list'));
 
 function renderDetail() {
   if (selected && !lights.has(selected.id)) selected = null;
   if (!selected && wide.matches) selected = lights.values().next().value || null;
-  const l = selected, pane = D('detail');
-  pane.classList.toggle('none', !l);
-  if (!l) { if (document.body.classList.contains('detailOpen')) closeDetail(); return; }
-  const s = l.state, c = l.caps, st = stateOf(l), rgb = rgbOf(s);
-  const mode = c.rgb ? s.mode : 'cct';
-  const g = D('dGlow');
-  g.style.background = s.on ? `radial-gradient(120% 140% at 30% 0%, #ffffff66, #ffffff00 70%), rgb(${rgb})` : '#202124';
-  g.classList.toggle('dark', !s.on || lum(rgb) < 150);
+  const l = selected;
+  D('pane').classList.toggle('none', !l);
+  if (!l) { if (view !== 'list') setView('list'); return; }
+  if (view === 'settings') return fillSettingsStatus();
+  const s = l.state, c = l.caps, st = stateOf(l), mode = c.rgb ? s.mode : 'cct';
+  const ed = l.editable && !l.needsPick, on = s.on && !st.dim;
   D('dName').textContent = l.name;
-  D('dBig').textContent = s.on ? s.bri + '%' : 'Off';
-  D('dSm').innerHTML = mode === 'hsi' ? `Hue ${s.hue}°<br>Sat ${s.sat}%` : `${clampK(l, s.cct)}K${c.gm ? `<br>G/M ${s.gm > 0 ? '+' : ''}${s.gm}` : ''}`;
-  D('dPower').checked = !!s.on; D('dPower').disabled = !l.editable;
-  paintBox(D('dState'), st.box || (st.prog != null ? { kind: 'w', spin: true, text: l.error } : null));
-  D('dSeg').hidden = !c.rgb;
-  for (const b of D('dSeg').children) b.classList.toggle('on', b.dataset.mode === mode);
-  for (const x of document.querySelectorAll('#detail .m-cct')) x.hidden = mode !== 'cct';
-  for (const x of document.querySelectorAll('#detail .m-hsi')) x.hidden = mode !== 'hsi';
-  D('dGmBox').hidden = mode !== 'cct' || !c.gm;
-  const cct = D('dCct'); cct.min = c.cctMin; cct.max = c.cctMax;
-  const key = `${c.cctMin}-${c.cctMax}`;
-  if (D('dChips').dataset.k !== key) {
-    D('dChips').dataset.k = key;
-    D('dChips').innerHTML = CCT_PRESETS.filter((k) => k >= c.cctMin && k <= c.cctMax).map((k) => `<button class="chip" data-cct="${k}">${k}</button>`).join('');
+  D('dBrand').textContent = brandOf(l);
+  paintStat(D('dStat'), st);
+  paintTog(D('dPower'), on, canSwitch(l), `${l.name} on or off`);
+  paintFix(D('dFix'), st.ok ? { text: st.text } : st);
+  for (const seg of document.querySelectorAll('#vLight .seg')) {
+    seg.hidden = !c.rgb;
+    for (const b of seg.children) { b.setAttribute('aria-pressed', String(b.dataset.mode === mode)); b.disabled = !ed; }
   }
-  for (const b of D('dChips').children) b.classList.toggle('on', +b.dataset.cct === s.cct);
-  for (const b of D('dDots').children) b.classList.toggle('on', +b.dataset.hue === s.hue && +b.dataset.sat === s.sat);
-  if (!l.dragging) { D('dBri').value = s.bri; cct.value = s.cct; D('dGm').value = s.gm; D('dHue').value = s.hue; D('dSat').value = s.sat; }
-  D('dBri').style.setProperty('--to', s.on ? `rgb(${rgb})` : '#fff5e6');
-  D('dSat').style.setProperty('--hc', `hsl(${s.hue} 100% 50%)`);
+  D('vLight').classList.toggle('mode-hsi', mode === 'hsi');
+  for (const x of document.querySelectorAll('#vLight .m-cct')) x.hidden = mode !== 'cct';
+  for (const x of document.querySelectorAll('#vLight .m-hsi')) x.hidden = mode !== 'hsi';
+  // Brightness
   D('dBriV').textContent = s.bri + '%';
-  D('dCctV').textContent = clampK(l, s.cct) + 'K';
-  D('dGmV').textContent = (s.gm > 0 ? '+' : '') + s.gm;
+  paintFader(D('fBri'), s.bri, 0, 100, s.bri + ' percent', !ed);
+  for (const b of document.querySelectorAll('#vLight [data-step]')) b.disabled = !ed;
+  // White
+  const k = clampK(l, s.cct);
+  D('dCctV').textContent = k + 'K';
+  paintFader(D('fCct'), k, c.cctMin, c.cctMax, k + ' kelvin', !ed);
+  const key = `${c.cctMin}-${c.cctMax}`;
+  if (D('dCctP').dataset.k !== key) {
+    D('dCctP').dataset.k = key;
+    D('dCctP').innerHTML = CCT_PRESETS.filter((x) => x >= c.cctMin && x <= c.cctMax).map((x) => `<button class="preset" data-cct="${x}" aria-label="${x} kelvin">${x}</button>`).join('');
+  }
+  for (const b of D('dCctP').children) { b.setAttribute('aria-pressed', String(+b.dataset.cct === k)); b.disabled = !ed; }
+  D('tintSec').hidden = !c.gm;
+  const t = tintOf(s);
+  D('dTintV').textContent = tintText(t);
+  paintFader(D('fTint'), t, -10, 10, tintText(t), !ed);
+  D('tintG').disabled = D('tintM').disabled = !ed;
+  // Colour
   D('dHueV').textContent = s.hue + '°';
+  D('dHueSw').style.background = swatchOf({ ...s, mode: 'hsi' });
+  paintFader(D('fHue'), s.hue, 0, 360, s.hue + ' degrees', !ed);
   D('dSatV').textContent = s.sat + '%';
-  for (const x of document.querySelectorAll('#detail input[type=range], #detail .steps button, #detail .chips button, #detail .dots button, #dSeg button')) x.disabled = !l.editable;
+  D('fSat').style.setProperty('--pure', `hsl(${s.hue} 100% 50%)`);
+  paintFader(D('fSat'), s.sat, 0, 100, s.sat + ' percent', !ed);
+  for (const b of D('dColP').children) { b.setAttribute('aria-pressed', String(+b.dataset.hue === s.hue && s.sat === 100)); b.disabled = !ed; }
 }
-D('dPower').onchange = (e) => selected?.set({ on: e.target.checked });
-for (const b of D('dSeg').children) b.onclick = () => selected?.set({ mode: b.dataset.mode });
-for (const key of ['Bri', 'Cct', 'Gm', 'Hue', 'Sat']) {
-  const input = D('d' + key), k = key.toLowerCase();
-  input.addEventListener('pointerdown', () => selected && (selected.dragging = true));
-  input.addEventListener('input', () => {
-    const l = selected; if (!l) return;
-    const patch = { [k]: +input.value };
-    if (!l.state.on) patch.on = true;
-    if (k === 'cct' || k === 'gm') patch.mode = 'cct';
-    if (k === 'hue' || k === 'sat') patch.mode = 'hsi';
-    l.set(patch);
-  });
-  input.addEventListener('change', () => { if (selected) { selected.dragging = false; render(selected); } });
-}
-for (const b of document.querySelectorAll('#detail [data-step]')) b.onclick = () => {
+// Tint in the design's steps: G10 … 0 … M10. Internally gm runs −50 (magenta) to +50 (green).
+const tintOf = (s) => -Math.round((s.gm || 0) / 5);
+const tintText = (t) => (t === 0 ? '0' : t < 0 ? 'G' + -t : 'M' + t);
+
+// Controls for the selected light. A touched brightness forgets the master's scaling for that light.
+const edit = (patch) => { const l = selected; if (!l || !l.editable || l.needsPick) return; if ('bri' in patch) delete l.trim; l.set(l.state.on ? patch : { ...patch, on: true }); };
+const drag = { start: () => selected && (selected.dragging = true), end: () => { if (selected) { selected.dragging = false; render(selected); } } };
+fader(D('fBri'), { ...drag, min: () => 0, max: () => 100, step: 1, get: () => selected?.state.bri ?? 0, set: (v) => edit({ bri: v }) });
+fader(D('fCct'), { ...drag, min: () => selected?.caps.cctMin ?? 2700, max: () => selected?.caps.cctMax ?? 6500, step: 100, get: () => clampK(selected, selected.state.cct), set: (v) => edit({ cct: v, mode: 'cct' }) });
+fader(D('fTint'), { ...drag, min: () => -10, max: () => 10, step: 1, get: () => tintOf(selected.state), set: (v) => edit({ gm: -v * 5, mode: 'cct' }) });
+fader(D('fHue'), { ...drag, min: () => 0, max: () => 360, step: 1, get: () => selected?.state.hue ?? 0, set: (v) => edit({ hue: v, mode: 'hsi' }) });
+fader(D('fSat'), { ...drag, min: () => 0, max: () => 100, step: 1, get: () => selected?.state.sat ?? 0, set: (v) => edit({ sat: v, mode: 'hsi' }) });
+for (const b of document.querySelectorAll('#vLight [data-step]')) b.onclick = () => selected && edit({ bri: clamp(selected.state.bri + +b.dataset.step, 0, 100) });
+D('tintG').onclick = () => selected && edit({ gm: -clamp(tintOf(selected.state) - 1, -10, 10) * 5, mode: 'cct' });
+D('tintM').onclick = () => selected && edit({ gm: -clamp(tintOf(selected.state) + 1, -10, 10) * 5, mode: 'cct' });
+for (const seg of document.querySelectorAll('#vLight .seg')) for (const b of seg.children) b.onclick = () => edit({ mode: b.dataset.mode });
+D('dPower').onclick = () => { const l = selected; if (l && canSwitch(l)) l.set({ on: !l.state.on }); };
+D('dCctP').onclick = (e) => { const b = e.target.closest('button'); if (b) edit({ cct: +b.dataset.cct, mode: 'cct' }); };
+D('dColP').innerHTML = COLOUR_PRESETS.map(([n, h]) => `<button data-hue="${h}"><i style="background:hsl(${h} 100% 50%)" aria-hidden="true"></i>${n}</button>`).join('');
+D('dColP').onclick = (e) => { const b = e.target.closest('button'); if (b) edit({ hue: +b.dataset.hue, sat: 100, mode: 'hsi' }); };
+
+// ---------- settings for one light (inline, no pop-ups) ----------
+const neewerLike = (l) => l instanceof BleNeewerLight || (l instanceof HubLight && l.cfg);
+function fillSettingsStatus() {
   const l = selected; if (!l) return;
-  l.set({ bri: Math.max(0, Math.min(100, l.state.bri + +b.dataset.step)), on: true });
-};
-D('dDots').innerHTML = COLOUR_PRESETS.map(([h, sat, n]) => `<button data-hue="${h}" data-sat="${sat}" aria-label="${n}" style="background:hsl(${h} ${sat}% 50%)"></button>`).join('');
-D('detail').addEventListener('click', (e) => {
-  const b = e.target.closest('button'); const l = selected; if (!b || !l) return;
-  if (b.dataset.cct) l.set({ cct: +b.dataset.cct, mode: 'cct', on: true });
-  if (b.dataset.hue) l.set({ hue: +b.dataset.hue, sat: +b.dataset.sat, mode: 'hsi', on: true });
-});
-D('dGear').onclick = () => selected && openSettings(selected);
-
-function refreshEmpty() {
-  const n = lights.size;
-  $('#empty').hidden = n > 0; $('#master').hidden = n < 2;
-  document.body.classList.toggle('noLights', !n);
-  const all = [...lights.values()], on = all.filter((l) => l.state.on && l.status === 'ok').length, up = all.filter((l) => l.status === 'ok').length;
-  $('#mSub').textContent = `${on} on · ${up} of ${n} connected`;
-  updateRepick();
+  const st = stateOf(l);
+  D('sMeta').textContent = l.name;
+  D('sBrand').textContent = brandOf(l);
+  paintStat(D('sStat'), st);
+  D('sBtRow').hidden = !(isDirect(l) || l instanceof HubLight);
+  D('sBt').textContent = isDirect(l) ? (l.device.name || '(no name)') : l instanceof HubLight ? `via ${l.hub.name}${l.mac ? ' · ' + l.mac : ''}` : '';
+  D('sBtRow').firstElementChild.textContent = l instanceof HubLight ? 'Connected' : 'Bluetooth name';
 }
-function renderHubs() {
-  const bar = $('#hubBar');
-  bar.innerHTML = '';
-  for (const h of hubs.values()) {
-    const b = document.createElement('button');
-    b.className = 'pill';
-    b.innerHTML = `<span class="dot ${h.ok ? 'ok' : 'x'}"></span>`; b.append(h.name);
-    b.onclick = () => openHubs();
-    bar.append(b);
-  }
-}
-let noticeTimer;
-function notice(msg, sticky = false, action = null) {
-  const n = $('#notice'); n.hidden = false;
-  $('#noticeT').textContent = msg;
-  const b = $('#noticeBtn'); b.hidden = !action;
-  if (action) { b.textContent = action.label; b.onclick = () => { hideNotice(); action.run(); }; }
-  if (sticky) n.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  clearTimeout(noticeTimer); noticeTimer = setTimeout(() => (n.hidden = true), sticky ? 60000 : 12000);
-}
-function hideNotice() { clearTimeout(noticeTimer); $('#notice').hidden = true; }
-$('#noticeX').onclick = hideNotice;
-
-// ---------- settings dialog ----------
-function openSettings(l) {
-  const dlg = $('#dlgLight'), f = $('#formLight');
-  const neewerLike = l instanceof BleNeewerLight || (l instanceof HubLight && l.cfg);
-  f.name.value = l.name;
-  $('#neewerFields').hidden = !neewerLike;
+function fillSettings() {
+  const l = selected; if (!l) return;
+  D('sName').value = l.name; D('sSave').textContent = 'Save name';
+  D('sForgetIdle').hidden = false; D('sForgetAsk').hidden = true;
+  fillSettingsStatus();
+  const nl = neewerLike(l);
+  D('sNeewer').hidden = !nl; D('findBox').hidden = true;
+  if (!nl) return;
   const cfg = l.cfg || {};
-  const conn = l.status === 'ok' ? 'connected' : 'not connected';
-  $('#dlgInfo').textContent = isDirect(l) ? `Bluetooth name ${l.device.name || '(none)'} · ${conn}` : l instanceof HubLight ? `On hub ${l.hub.name}${l.mac ? ' · MAC ' + l.mac : ''} · ${conn}` : '';
-  if (neewerLike) {
-    f.profile.value = cfg.profile || 'classic'; f.mac.value = cfg.mac || l.mac || '';
-    f.cctMin.value = cfg.cctMin; f.cctMax.value = cfg.cctMax; f.rgb.checked = !!cfg.rgb; f.gm.checked = !!cfg.gm;
-    f.mac.closest('.field').hidden = l instanceof HubLight; // hub reads the MAC itself
-    f.model.innerHTML = [...MODEL_PRESETS.map((m) => m.model), 'Other'].map((m) => `<option>${m}</option>`).join('');
-    f.model.value = MODEL_PRESETS.some((m) => m.model === cfg.model) ? cfg.model : 'Other';
-    f.model.onchange = () => {
-      const m = MODEL_PRESETS.find((x) => x.model === f.model.value); if (!m) return;
-      f.profile.value = m.profile; f.cctMin.value = m.cctMin; f.cctMax.value = m.cctMax; f.rgb.checked = m.rgb; f.gm.checked = m.gm;
-    };
-    $('#btnFind').onclick = () => findProtocol(l, f);
-  }
-  dlg.onclose = () => {
-    if (dlg.returnValue === 'forget') {
-      l.forget(); l.el?.remove(); lights.delete(l.id);
-      if (selected === l) { selected = null; if (history.state?.detail) history.back(); else closeDetail(); }
-      renderDetail(); refreshEmpty(); return;
-    }
-    if (dlg.returnValue !== 'save') return;
-    l.name = f.name.value.trim() || l.name;
-    const next = neewerLike ? {
-      ...cfg, model: f.model.value === 'Other' ? (cfg.model || 'Neewer light') : f.model.value, profile: f.profile.value, mac: f.mac.value.trim().toUpperCase(),
-      cctMin: +f.cctMin.value || 3200, cctMax: +f.cctMax.value || 5600, rgb: f.rgb.checked, gm: f.gm.checked,
-    } : null;
-    if (l instanceof BleNeewerLight) { l.cfg = next; l.applyCaps(); saveBle(); l.push({ on: l.state.on }); }
-    if (l instanceof HubLight) l.hub.send({ t: 'config', id: l.remoteId, name: l.name, ...(next ? { cfg: next } : {}) });
-    render(l);
-  };
-  $('#findBox').hidden = true;
-  dlg.returnValue = ''; dlg.showModal();
+  D('fProfile').value = cfg.profile || 'classic'; D('fMac').value = cfg.mac || l.mac || '';
+  D('fMin').value = cfg.cctMin; D('fMax').value = cfg.cctMax; D('fRgb').checked = !!cfg.rgb; D('fGm').checked = !!cfg.gm;
+  D('fMac').closest('.field').hidden = l instanceof HubLight; // the hub reads the MAC itself
+  D('fModel').innerHTML = [...MODEL_PRESETS.map((m) => m.model), 'Other'].map((m) => `<option>${m}</option>`).join('');
+  D('fModel').value = MODEL_PRESETS.some((m) => m.model === cfg.model) ? cfg.model : 'Other';
 }
-// Try each protocol in turn: blink the light, ask (in the dialog) whether it blinked.
+function persist(l) {
+  if (l instanceof BleNeewerLight) saveBle();
+  else if (l instanceof SmallRigLight) saveSr();
+  else if (l.needsPick) { const m = l.needsPick === 'sr' ? srSaved : bleSaved; if (m[l.devId]) { m[l.devId].name = l.name; store.set(l.needsPick === 'sr' ? 'sl.sr' : 'sl.ble', m); } }
+}
+D('fModel').onchange = () => {
+  const m = MODEL_PRESETS.find((x) => x.model === D('fModel').value); if (!m) return;
+  D('fProfile').value = m.profile; D('fMin').value = m.cctMin; D('fMax').value = m.cctMax; D('fRgb').checked = m.rgb; D('fGm').checked = m.gm;
+};
+D('sName').oninput = () => (D('sSave').textContent = 'Save name');
+D('sName').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); D('sSave').click(); D('sName').blur(); } };
+D('sSave').onclick = () => {
+  const l = selected, n = D('sName').value.trim(); if (!l || !n) return;
+  l.name = n; persist(l);
+  if (l instanceof HubLight) l.hub.send({ t: 'config', id: l.remoteId, name: n });
+  D('sSave').textContent = 'Saved'; render(l); fillSettingsStatus();
+};
+D('sAdvSave').onclick = () => {
+  const l = selected; if (!l || !neewerLike(l)) return;
+  const cfg = l.cfg || {};
+  const next = {
+    ...cfg, model: D('fModel').value === 'Other' ? (cfg.model || 'Neewer light') : D('fModel').value, profile: D('fProfile').value, mac: D('fMac').value.trim().toUpperCase(),
+    cctMin: +D('fMin').value || 3200, cctMax: +D('fMax').value || 5600, rgb: D('fRgb').checked, gm: D('fGm').checked,
+  };
+  if (l instanceof BleNeewerLight) { l.cfg = next; l.applyCaps(); saveBle(); l.push({ on: l.state.on }); }
+  if (l instanceof HubLight) l.hub.send({ t: 'config', id: l.remoteId, cfg: next });
+  D('sAdvSave').textContent = 'Saved'; setTimeout(() => (D('sAdvSave').textContent = 'Save'), 2000);
+  render(l);
+};
+D('btnFind').onclick = () => selected && findProtocol(selected, { mac: D('fMac'), profile: D('fProfile') });
+D('sForgetBtn').onclick = () => { D('sForgetQ').textContent = `Forget ${selected?.name}?`; D('sForgetIdle').hidden = true; D('sForgetAsk').hidden = false; D('sKeep').focus(); };
+D('sKeep').onclick = () => { D('sForgetIdle').hidden = false; D('sForgetAsk').hidden = true; D('sForgetBtn').focus(); };
+D('sForgetYes').onclick = () => {
+  const l = selected; if (!l) return;
+  l.forget(); l.el?.remove(); lights.delete(l.id); selected = null;
+  if (!wide.matches && history.state?.v) { const back = history.state.v === 'settings' ? 2 : 1; history.go(-back); }
+  setView(wide.matches ? 'light' : 'list'); refreshEmpty();
+};
+// Try each protocol in turn: blink the light, ask (inline) whether it blinked.
 async function findProtocol(l, f) {
   const base = l.cfg || {};
   const mac = f.mac.value.trim() || l.mac || base.mac || '';
@@ -770,34 +825,77 @@ async function findProtocol(l, f) {
     : 'None worked. Tell me the model and I will look into it.';
 }
 
+// ---------- list chrome: summary, master, banners ----------
+const reachable = () => [...lights.values()].filter((l) => l.editable && !l.needsPick && l.status === 'ok');
+function refreshEmpty() {
+  const n = lights.size, up = reachable().length;
+  $('#empty').hidden = n > 0; $('#master').hidden = n === 0;
+  document.body.classList.toggle('noLights', !n);
+  $('#summary').textContent = n ? `${up} of ${n} connected` : '';
+  paintMaster();
+  updateRepick();
+}
+// Master fader scales every light by the same factor, so a lighting balance is kept as it moves.
+// Each light remembers its level at 100% (trim); touching a light's own brightness resets that.
+let masterV = store.get('sl.master', 100);
+function paintMaster() {
+  $('#mPct').textContent = masterV + '%';
+  paintFader($('#mFader'), masterV, 0, 100, masterV + ' percent');
+  const r = reachable();
+  paintTog($('#mPower'), r.some((l) => l.state.on), r.length > 0, 'All lights on or off');
+}
+function setMaster(v) {
+  const m0 = masterV; masterV = v; store.set('sl.master', v);
+  for (const l of lights.values()) {
+    if (!l.editable || l.needsPick) continue;
+    if (l.trim == null) l.trim = m0 > 0 ? (l.state.bri * 100) / m0 : l.state.bri;
+    const bri = clamp(Math.round((l.trim * v) / 100), 0, 100);
+    if (bri !== l.state.bri) l.set({ bri });
+  }
+  paintMaster();
+}
+fader($('#mFader'), { min: () => 0, max: () => 100, step: 1, get: () => masterV, set: setMaster });
+$('#mPower').onclick = () => { const r = reachable(), on = !r.some((l) => l.state.on); for (const l of r) l.set({ on }); paintMaster(); };
+
+function renderHubs() {
+  const bar = $('#hubBar');
+  bar.innerHTML = ''; bar.hidden = !hubs.size;
+  for (const h of hubs.values()) {
+    const b = document.createElement('button');
+    b.className = 'btn sm'; b.style.justifyContent = 'flex-start';
+    b.innerHTML = `<span class="stat" style="--c:var(--${h.ok ? 'ok' : 'bad'})"><i></i><span>${h.ok ? 'Hub connected' : 'Hub offline'}</span></span>`;
+    b.append(' · ' + h.name);
+    b.onclick = () => openHubs();
+    bar.append(b);
+  }
+}
+let noticeTimer;
+function notice(msg, sticky = false, action = null) {
+  const n = $('#notice'); n.hidden = false;
+  $('#noticeT').textContent = msg;
+  const b = $('#noticeBtn'); b.hidden = !action;
+  if (action) { b.textContent = action.label; b.onclick = () => { hideNotice(); action.run(); }; }
+  if (view !== 'list' && !wide.matches) { const v = view; setView('list'); if (history.state?.v) history.go(v === 'settings' ? -2 : -1); }
+  if (sticky) n.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  clearTimeout(noticeTimer); noticeTimer = setTimeout(() => (n.hidden = true), sticky ? 60000 : 12000);
+}
+function hideNotice() { clearTimeout(noticeTimer); $('#notice').hidden = true; }
+$('#noticeX').onclick = hideNotice;
+
 function openHubs() {
   const list = $('#hubList'); list.innerHTML = '';
   for (const h of hubs.values()) {
-    const row = document.createElement('div'); row.className = 'row'; row.style.margin = '8px 0';
-    row.style.cssText = 'display:flex;align-items:center;gap:10px;margin:8px 0;flex-wrap:wrap';
-    row.innerHTML = `<span class="dot ${h.ok ? 'ok' : ''}"></span><div style="flex:1"><b></b> <span class="hint"></span></div>`;
-    row.querySelector('b').textContent = h.name; row.querySelector('.hint').textContent = h.addr;
-    const rm = document.createElement('button'); rm.textContent = 'Remove'; rm.onclick = () => { h.close(); openHubs(); };
-    const open = document.createElement('a'); open.textContent = 'Wi-Fi setup'; open.href = `http://${h.addr}/setup`; open.target = '_blank'; open.style.color = 'var(--accent)';
-    row.append(open, rm); list.append(row);
+    const row = document.createElement('div'); row.className = 'card';
+    row.style.cssText = 'padding:14px;display:flex;flex-direction:column;gap:10px;margin-bottom:10px';
+    row.innerHTML = `<div style="display:flex;align-items:center;gap:10px"><span class="stat" style="--c:var(--${h.ok ? 'ok' : 'bad'})"><i></i><span>${h.ok ? 'Connected' : 'Offline'}</span></span><b style="flex:1"></b><span class="sub" style="color:var(--mut)"></span></div><div class="two"></div>`;
+    row.querySelector('b').textContent = h.name; row.querySelector('.sub').textContent = h.addr;
+    const open = document.createElement('a'); open.className = 'btn sm'; open.textContent = 'Wi-Fi setup'; open.href = `http://${h.addr}/setup`; open.target = '_blank';
+    const rm = document.createElement('button'); rm.className = 'btn sm danger'; rm.textContent = 'Remove'; rm.onclick = () => { h.close(); openHubs(); };
+    row.lastElementChild.append(open, rm); list.append(row);
   }
-  $('#hubScan').onclick = () => { for (const h of hubs.values()) h.send({ t: 'scan' }); notice('Hubs are scanning for Bluetooth lights for 8 seconds. New lights appear automatically.'); };
+  $('#hubScan').onclick = () => { for (const h of hubs.values()) h.send({ t: 'scan' }); $('#dlgHubs').close(); notice('Hubs are scanning for Bluetooth lights for 8 seconds. New lights appear by themselves.'); };
   $('#dlgHubs').showModal();
 }
-
-// ---------- master controls ----------
-function forAll(patch) { for (const l of lights.values()) if (l.editable) l.set(typeof patch === 'function' ? patch(l) : patch); }
-$('#allOn').onclick = () => forAll({ on: true });
-$('#allOff').onclick = () => forAll({ on: false });
-function masterBri(v) { const m = $('#mBri'); m.value = v; m.style.setProperty('--p', v + '%'); $('#mBriV').textContent = v + '%'; forAll({ bri: v, on: true }); }
-$('#mBri').oninput = (e) => masterBri(+e.target.value);
-$('#mBri').style.setProperty('--p', '50%');
-$('#mChips').innerHTML = CCT_PRESETS.map((k) => `<button class="chip" data-k="${k}">${k}</button>`).join('');
-$('#mChips').onclick = (e) => {
-  const b = e.target.closest('button'); if (!b) return; const k = +b.dataset.k;
-  for (const x of $('#mChips').children) x.classList.toggle('on', x === b);
-  forAll((l) => ({ cct: clampK(l, k), mode: 'cct' }));
-};
 
 // ---------- raw BLE explorer ----------
 // Full 128-bit strings only: Bluefy rejects the short numeric form Chrome accepts.
@@ -808,7 +906,6 @@ const COMMON_SERVICES = [
 ];
 let rawDev = null; const rawLines = [];
 function rawLog(s) { rawLines.push(`${new Date().toLocaleTimeString()}  ${s}`); const pre = $('#rawLog'); pre.textContent = rawLines.slice(-300).join('\n'); pre.scrollTop = pre.scrollHeight; }
-$('#openRaw').onclick = () => $('#dlgRaw').showModal();
 $('#rawCopy').onclick = () => navigator.clipboard?.writeText(rawLines.join('\n'));
 $('#rawDisconnect').onclick = () => { try { rawDev?.gatt.disconnect(); } catch {} };
 $('#rawConnect').onclick = async () => {
@@ -866,23 +963,32 @@ $('#rawConnect').onclick = async () => {
 };
 
 // ---------- demo lights (for trying the app with nothing connected) ----------
+// They act like real ones: Connecting first, then connected; Practical stays out of range.
 class DemoLight extends Light {
-  constructor(id, name, sub, caps, state) { super(id, name); this.sub = sub; this.caps = caps; Object.assign(this.state, state); this.status = 'ok'; }
-  get subtitle() { return this.sub; }
+  constructor(id, name, brand, caps, state, away = false) { super(id, name); this.brand = brand; this.caps = caps; Object.assign(this.state, state); this.away = away; this.status = 'ok'; }
+  isUp() { return this.status === 'ok'; }
+  async connect() {
+    if (this.connecting) return;
+    this.connecting = true; this.setStatus('wait'); await sleep(1500); this.connecting = false;
+    if (this.cancelled) return;
+    if (this.away) { this.retrying = true; return this.setStatus('off', ''); }
+    this.retrying = false; this.setStatus('ok');
+  }
   forget() { lights.delete(this.id); }
 }
 function startDemo() {
-  const tl = { rgb: true, gm: false, cctMin: 2500, cctMax: 8500 };
+  const w = { rgb: true, gm: true, cctMin: 2700, cctMax: 6500 };
   [
-    new DemoLight('demo1', 'Key · TL97C', 'Demo', tl, { bri: 70, cct: 3200 }),
-    new DemoLight('demo2', 'Fill · TL90C', 'Demo', { rgb: true, gm: true, cctMin: 2500, cctMax: 10000 }, { bri: 35, cct: 5600 }),
-    new DemoLight('demo3', 'Back · TL90C', 'Demo', { rgb: true, gm: true, cctMin: 2500, cctMax: 10000 }, { mode: 'hsi', bri: 50, hue: 225, sat: 80 }),
-    new DemoLight('demo4', 'Practical · TL21C', 'Demo', tl, { bri: 25, cct: 2700 }),
-    new DemoLight('demo5', 'RC 60C', 'Demo', { rgb: true, gm: true, cctMin: 2700, cctMax: 6500 }, { bri: 80, cct: 5600 }),
-  ].forEach((l) => { lights.set(l.id, l); render(l); });
-  select([...lights.values()][0], false);
+    new DemoLight('demo1', 'Key', 'Neewer', w, { bri: 80, cct: 5600 }),
+    new DemoLight('demo2', 'Fill', 'SmallRig', w, { bri: 45, cct: 4300 }),
+    new DemoLight('demo3', 'Hair', 'Neewer', w, { bri: 60, cct: 3200 }),
+    new DemoLight('demo4', 'Backdrop', 'ESP32 Hub', w, { mode: 'hsi', bri: 70, hue: 215, sat: 100 }),
+    new DemoLight('demo5', 'Practical', 'SmallRig', w, { bri: 30, cct: 2700, on: false }, true),
+  ].forEach((l) => { lights.set(l.id, l); if (l.away) { l.status = 'off'; l.retrying = true; } render(l); });
+  select([...lights.values()][0]);
   notice('Demo mode: these lights are pretend. Add your real ones with +.');
 }
+window.SL = { lights, render, setView, openLight }; // for testing in the browser console
 
 // ---------- Bluetooth check (diagnostics) ----------
 async function fillDiag() {
@@ -968,21 +1074,26 @@ window.addEventListener('unhandledrejection', (ev) => {
 });
 window.addEventListener('error', (ev) => notice(`Something went wrong: ${ev.message}. Send Claude a screenshot of this.`, true));
 const dlgAdd = $('#dlgAdd');
-function openHubDialog() {
-  const dlg = $('#dlgHub');
-  dlg.onclose = () => { if (dlg.returnValue === 'ok') addHub($('#hubAddr').value); };
-  dlg.returnValue = ''; $('#hubAddr').value = ''; dlg.showModal();
+function openAdd(step = 'choose') {
+  $('#addChoose').hidden = step !== 'choose'; $('#addHubStep').hidden = step !== 'hub';
+  $('#shareMesh').hidden = !Object.keys(store.get('sl.mesh', {})?.nodes || {}).length;
+  if (!dlgAdd.open) dlgAdd.showModal();
 }
-$('#openAdd').onclick = () => dlgAdd.showModal();
+function openHubDialog() { $('#hubAddr').value = ''; openAdd('hub'); $('#hubAddr').focus(); }
+for (const d of document.querySelectorAll('dialog.sheet')) d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+$('#openAdd').onclick = () => openAdd();
+$('#addCancel').onclick = () => dlgAdd.close();
 $('#addBle').onclick = () => { dlgAdd.close(); addBleLight(); };
 $('#addBleAll').onclick = () => { dlgAdd.close(); addBleLight(true); };
+$('#addSr').onclick = () => { dlgAdd.close(); addBleLight(false, 'smallrig'); };
+$('#addHub').onclick = () => openHubDialog();
+$('#hubBack').onclick = () => openAdd();
+$('#hubGo').onclick = () => { const a = $('#hubAddr').value || '192.168.4.1'; dlgAdd.close(); addHub(a); };
+$('#hubAddr').onkeydown = (e) => { if (e.key === 'Enter') $('#hubGo').click(); };
 $('#repickBtn').onclick = () => repickNext();
 $('#shareMesh').onclick = () => shareMesh();
-$('#openAdd').addEventListener('click', () => { $('#shareMesh').hidden = !Object.keys(store.get('sl.mesh', {})?.nodes || {}).length; });
-$('#addSr').onclick = () => { dlgAdd.close(); addBleLight(false, 'smallrig'); };
-$('#addHub').onclick = () => { dlgAdd.close(); openHubDialog(); };
 $('#openRaw').onclick = () => { dlgAdd.close(); $('#dlgRaw').showModal(); };
-for (const b of document.querySelectorAll('[data-add]')) b.onclick = () => (b.dataset.add === 'sheet' ? $('#openAdd').click() : b.dataset.add === 'ble' ? addBleLight() : b.dataset.add === 'sr' ? addBleLight(false, 'smallrig') : openHubDialog());
+for (const b of document.querySelectorAll('[data-add]')) b.onclick = () => openAdd();
 $('#demoBtn').onclick = () => { for (const l of [...lights.values()]) if (l instanceof DemoLight) { l.el.remove(); lights.delete(l.id); } startDemo(); };
 if (!navigator.bluetooth) {
   // Buttons stay clickable so a click always explains itself.
