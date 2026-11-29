@@ -207,7 +207,7 @@ export class SmallRigLink {
     } else if (!this.node) {
       const hasProxy = await server.getPrimaryService(SMALLRIG.proxy).then(() => true, () => false);
       try { this.device.gatt.disconnect(); } catch {}
-      throw new Error(hasProxy ? PAIRED_ELSEWHERE : 'This is not a SmallRig mesh light.');
+      throw new Error(hasProxy ? PAIRED_ELSEWHERE : 'This is not a SmallRig mesh light (or it is the wrong device). If it is the SmallRig, open + Add light > BLE explorer, connect to it and send Claude a screenshot.');
     }
     await this.openProxy(server);
     if (!this.node.configured) { this.onStep('Setting up the light…'); await this.configure(); }

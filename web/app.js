@@ -46,10 +46,10 @@ class Light {
 }
 
 // ---------- direct Web Bluetooth (Neewer) ----------
-const bleSaved = store.get('sl.ble', {}); // deviceId -> { name, cfg, state }
+const bleSaved = Object.fromEntries(Object.entries(store.get('sl.ble', {})).map(([k, v]) => [k.replace(/^ble:/, ''), v])); // deviceId -> { name, cfg, state }
 function saveBle() {
   const out = {};
-  for (const l of lights.values()) if (l instanceof BleNeewerLight) out[l.id] = { name: l.name, cfg: l.cfg, state: l.state };
+  for (const l of lights.values()) if (l instanceof BleNeewerLight) out[l.device.id] = { name: l.name, cfg: l.cfg, state: l.state };
   store.set('sl.ble', out);
 }
 
@@ -80,15 +80,16 @@ class BleNeewerLight extends Light {
       this.setStatus('off', 'Could not connect: ' + e.message);
     }
   }
+  isUp() { return !!this.ctl; }
   onDisconnect() {
     this.ctl = null;
     if (!this.wanted) return this.setStatus('off');
-    this.setStatus('wait', 'Connection lost, retrying…');
-    setTimeout(() => this.wanted && !this.ctl && this.connect(), 2000);
+    this.reconnectSoon();
   }
   // Coalesce: always send the latest state, never queue stale slider positions.
   push(patch = {}) {
     saveBle();
+    if (!this.ctl) this.wake();
     this.pending = { power: this.pending?.power || 'on' in patch, frame: true };
     this.flush();
   }
@@ -111,10 +112,11 @@ class BleNeewerLight extends Light {
         if (this.error) this.setStatus('ok');
       }
     } catch (e) {
-      this.setStatus(this.ctl ? 'ok' : 'off', e.message);
+      if (!this.device.gatt.connected) { this.ctl = null; this.pending = { power: true }; this.reconnectSoon(); }
+      else this.setStatus('ok', e.message);
     } finally { this.writing = false; }
   }
-  forget() { this.wanted = false; try { this.device.gatt.disconnect(); } catch {} lights.delete(this.id); saveBle(); }
+  forget() { this.wanted = false; clearTimeout(this.retryT); try { this.device.gatt.disconnect(); } catch {} lights.delete(this.id); saveBle(); }
 }
 
 // ---------- direct Web Bluetooth (SmallRig, Bluetooth Mesh) ----------
@@ -145,17 +147,20 @@ class SmallRigLight extends Light {
       this.push({ on: this.state.on });
     } catch (e) {
       this.link = null; this.setStatus('off', e.message);
+      // Pairing problems need the person, not a retry loop.
+      this.fatal = /SmallGoGo|not a SmallRig|refused|control model|check failed/i.test(e.message);
     }
   }
+  isUp() { return !!this.link; }
   onDisconnect() {
     if (!this.link) return; // pairing reconnects on purpose
     this.link = null;
     if (!this.wanted) return this.setStatus('off');
-    this.setStatus('wait', 'Connection lost, retrying…');
-    setTimeout(() => this.wanted && !this.link && this.connect(), 2500);
+    this.reconnectSoon();
   }
   push(patch = {}) {
     saveSr();
+    if (!this.link) this.wake();
     this.pending = { power: this.pending?.power || 'on' in patch };
     this.flush();
   }
@@ -174,11 +179,55 @@ class SmallRigLight extends Light {
       }
       if (this.error) this.setStatus('ok');
     } catch (e) {
-      this.setStatus(this.link ? 'ok' : 'off', e.message);
+      if (!this.device.gatt.connected) { this.link = null; this.pending = { power: true }; this.reconnectSoon(); }
+      else this.setStatus('ok', e.message);
     } finally { this.writing = false; }
   }
-  forget() { this.wanted = false; try { this.device.gatt.disconnect(); } catch {} lights.delete(this.id); saveSr(); }
+  forget() { this.wanted = false; clearTimeout(this.retryT); try { this.device.gatt.disconnect(); } catch {} lights.delete(this.id); saveSr(); }
 }
+
+// Keep Bluetooth lights connected without anyone pressing Reconnect: retry for as long as
+// the light is on the page (backing off to every 20 s), reconnect the moment it advertises,
+// when the app comes back to the front, and when a control is touched.
+function keepConnected(Cls) {
+  const p = Cls.prototype, connectOnce = p.connect;
+  p.connect = async function () {
+    if (this.connecting) return;
+    this.connecting = true; this.wanted = true; clearTimeout(this.retryT);
+    try { await connectOnce.call(this); } finally { this.connecting = false; }
+    if (this.isUp()) this.tries = 0;
+    else if (this.wanted && !this.fatal) this.retryLater();
+  };
+  p.retryLater = function () {
+    this.tries = (this.tries || 0) + 1;
+    const wait = Math.min(20000, 1000 * 2 ** Math.min(this.tries, 5));
+    const why = this.error && !/retrying/i.test(this.error) ? ` (${this.error.replace(/^Could not connect: /, '')})` : '';
+    this.setStatus('wait', `Light not reachable, retrying by itself${why}`);
+    clearTimeout(this.retryT);
+    this.retryT = setTimeout(() => this.wanted && !this.isUp() && this.connect(), wait);
+    this.watchAds();
+  };
+  p.reconnectSoon = function () {
+    this.tries = 0; this.setStatus('wait', 'Reconnecting…');
+    clearTimeout(this.retryT);
+    this.retryT = setTimeout(() => this.wanted && !this.isUp() && this.connect(), 300);
+  };
+  p.wake = function () {
+    if (this.wanted && !this.isUp() && !this.connecting) { this.tries = 0; this.fatal = false; this.connect(); }
+  };
+  // Where the browser supports it, connect as soon as the light is heard again.
+  p.watchAds = function () {
+    if (this.watching || !this.device.watchAdvertisements) return;
+    this.watching = true;
+    this.device.addEventListener('advertisementreceived', () => { if (this.wanted && !this.isUp() && !this.connecting) this.connect(); });
+    this.device.watchAdvertisements().catch(() => { this.watching = false; });
+  };
+}
+keepConnected(BleNeewerLight);
+keepConnected(SmallRigLight);
+const wakeAll = () => { for (const l of lights.values()) l.wake?.(); };
+window.addEventListener('focus', wakeAll);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeAll(); });
 
 async function addBleLight(showAll = false, kind = 'neewer') {
   notice(showAll ? 'Opening the Bluetooth picker (all devices)…' : 'Opening the Bluetooth picker…');
@@ -186,7 +235,7 @@ async function addBleLight(showAll = false, kind = 'neewer') {
   const sr = kind === 'smallrig';
   const optionalServices = [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy];
   const filters = sr
-    ? [{ services: [SMALLRIG.prov] }, { services: [SMALLRIG.proxy] }, { namePrefix: 'SmallRig' }, { namePrefix: 'RC' }]
+    ? [{ services: [SMALLRIG.prov] }, { services: [SMALLRIG.proxy] }, ...['SmallRig', 'SMALLRIG', 'Smallrig', 'SR', 'RC', 'RM', 'LQ', 'Leqi'].map((namePrefix) => ({ namePrefix }))]
     : [{ namePrefix: 'NEEWER' }, { namePrefix: 'NW' }, { namePrefix: 'SL' }, { services: [NEEWER.service] }];
   let device;
   try {
@@ -195,7 +244,10 @@ async function addBleLight(showAll = false, kind = 'neewer') {
     // Ask after the fact: awaiting before requestDevice can use up the click that Chrome requires.
     let off = false; try { off = navigator.bluetooth.getAvailability && !(await navigator.bluetooth.getAvailability()); } catch {}
     if (off) return notice(BT_OFF, true);
-    return notice(bleErrorText(e), true, /cancel/i.test(e.message) && !showAll
+    const msg = sr && /cancel/i.test(e.message)
+      ? 'SmallRig not in the list? A SmallRig light hides while a phone is connected to it. Close SmallGoGo and turn Bluetooth off on your phone, then try again. Or show every device and pick it there.'
+      : bleErrorText(e);
+    return notice(msg, true, /cancel/i.test(e.message) && !showAll
       ? { label: 'Light not in the list? Show every Bluetooth device', run: () => addBleLight(true, kind) } : null);
   }
   try {
@@ -217,23 +269,27 @@ function bleErrorText(e) {
 }
 
 async function restoreBle() {
-  if (!navigator.bluetooth?.getDevices) {
-    // Older Chrome: we can't silently reopen devices, show a card with a Reconnect button.
-    for (const [devId, saved] of Object.entries(bleSaved)) {
-      const ph = new Light('ble:' + devId, saved.name);
-      ph.state = { ...DEFAULT_STATE, ...saved.state }; ph.status = 'off'; ph.needsPick = true; ph.editable = false;
-      ph.forget = () => { delete bleSaved[devId]; store.set('sl.ble', bleSaved); lights.delete(ph.id); };
-      lights.set(ph.id, ph); render(ph);
-    }
-    return;
-  }
-  const devices = await navigator.bluetooth.getDevices();
+  // A saved light the browser can't hand back silently gets a card with a one-tap Reconnect
+  // (it reopens the picker). Chrome and Brave hand them back when getDevices() is available.
+  const placeholder = (devId, saved, kind) => {
+    const ph = new Light((kind === 'sr' ? 'sr:' : 'ble:') + devId, saved.name || 'Bluetooth light');
+    ph.state = { ...DEFAULT_STATE, ...saved.state }; ph.status = 'off'; ph.needsPick = kind; ph.editable = false;
+    ph.error = 'Tap Reconnect and pick this light once.';
+    ph.forget = () => { const m = kind === 'sr' ? srSaved : bleSaved; delete m[devId]; store.set(kind === 'sr' ? 'sl.sr' : 'sl.ble', m); lights.delete(ph.id); };
+    lights.set(ph.id, ph); render(ph);
+  };
+  let devices = [];
+  try { devices = navigator.bluetooth?.getDevices ? await navigator.bluetooth.getDevices() : []; } catch {}
+  const seen = new Set();
   for (const d of devices) {
-    if (srSaved[d.id]) { const l = new SmallRigLight(d, srSaved[d.id]); lights.set(l.id, l); render(l); l.connect(); continue; }
+    if (srSaved[d.id]) { seen.add(d.id); const l = new SmallRigLight(d, srSaved[d.id]); lights.set(l.id, l); render(l); l.connect(); continue; }
     if (!bleSaved[d.id]) continue;
+    seen.add(d.id);
     const l = new BleNeewerLight(d, bleSaved[d.id]);
     lights.set(l.id, l); render(l); l.connect();
   }
+  for (const [id, saved] of Object.entries(bleSaved)) if (!seen.has(id)) placeholder(id, saved, 'ble');
+  for (const [id, saved] of Object.entries(srSaved)) if (!seen.has(id)) placeholder(id, saved, 'sr');
 }
 
 function noBleReason() {
@@ -355,7 +411,7 @@ function render(l) {
   $('.hueV', el).textContent = s.hue + '°';
   $('.satV', el).textContent = s.sat + '%';
   $('.err', el).textContent = l.error || '';
-  $('.reconnectBtn', el).hidden = !(l.needsPick || ((l instanceof BleNeewerLight || l instanceof SmallRigLight) && l.status === 'off'));
+  $('.reconnectBtn', el).hidden = !(l.needsPick || ((l instanceof BleNeewerLight || l instanceof SmallRigLight) && l.status !== 'ok' && !l.connecting));
   refreshEmpty();
 }
 function bindCard(l) {
@@ -387,8 +443,9 @@ function bindCard(l) {
   });
   $('.gear', el).onclick = () => openSettings(l);
   $('.reconnectBtn', el).onclick = () => {
-    if (l instanceof BleNeewerLight || l instanceof SmallRigLight) return l.connect();
-    l.forget(); l.el.remove(); lights.delete(l.id); addBleLight(); // pick again in older Chrome
+    if (l instanceof BleNeewerLight || l instanceof SmallRigLight) { l.tries = 0; l.fatal = false; return l.connect(); }
+    const kind = l.needsPick === 'sr' ? 'smallrig' : 'neewer';
+    l.forget(); l.el.remove(); lights.delete(l.id); addBleLight(false, kind); // pick again
   };
 }
 function refreshEmpty() {
