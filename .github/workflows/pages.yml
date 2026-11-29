@@ -35,7 +35,7 @@ jobs:
           # The hub's filesystem is small: ship the app without the big icons, gzipped.
           mkdir -p /tmp/hubdata && cp -r web/. /tmp/hubdata/
           rm -f /tmp/hubdata/icon-512.png /tmp/hubdata/icon-192.png /tmp/hubdata/install.html
-          for f in /tmp/hubdata/*.js /tmp/hubdata/*.html /tmp/hubdata/*.svg /tmp/hubdata/*.webmanifest; do gzip -9 "$f"; done
+          for f in /tmp/hubdata/*.js /tmp/hubdata/*.css /tmp/hubdata/*.html /tmp/hubdata/*.svg /tmp/hubdata/*.webmanifest; do gzip -9 "$f"; done
           du -sh /tmp/hubdata
           cd firmware/hub
           export PLATFORMIO_BUILD_FLAGS="-DFW_VERSION=\\\"${GITHUB_SHA::7}\\\"" PLATFORMIO_DATA_DIR=/tmp/hubdata
