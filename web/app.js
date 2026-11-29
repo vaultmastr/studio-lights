@@ -501,6 +501,12 @@ class Hub {
     }
     if (m.t === 'export') { this.exp = m; return; }
     if (m.t === 'hello') {
+      // After an update, only call it done once the hub comes back on a new version.
+      if (this.updFrom && m.version) {
+        if (m.version !== this.updFrom) { this.upd = 'done'; notice(`Hub updated to ${m.version}.`); if (servedByHub) setTimeout(() => location.reload(), 1500); }
+        else { this.upd = null; notice(`The update didn't take. The hub is still on ${m.version}. Tap Update hub again.`, true); }
+        this.updFrom = null;
+      }
       this.name = m.name || this.addr; this.info = m;
       if (this.moving && m.online && m.wifi === this.moving) this.moving = null;
       if (this.moving && m.joinFailed === this.moving) this.moving = null;
@@ -514,7 +520,7 @@ class Hub {
     if (m.t === 'hello') { const prev = store.get('sl.hubwifi', {}) || {}; store.set('sl.hubwifi', { ...prev, ...(m.online ? { wifi: m.wifi, ip: m.ip } : {}), ...(m.appass != null ? { appass: m.appass } : {}) }); }
     if (m.t === 'update') {
       if (m.pct != null) this.upd = m.pct;
-      else if (m.done) { this.upd = /Done/.test(m.msg) ? 'done' : null; if (!/Done/.test(m.msg)) notice(m.msg, true); }
+      else if (m.done) { if (/Done/.test(m.msg)) { this.upd = 'restarting'; this.updFrom = this.info?.version || '?'; } else { this.upd = null; notice(m.msg, true); } }
       else if (this.upd == null) this.upd = 0;
       this.updMsg = m.msg || this.updMsg; changed();
     }

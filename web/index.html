@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" style="background-color:#07080C">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Studio Lights">
 <meta name="theme-color" content="#07080C">
-<meta name="build" content="29 Nov · 22">
+<meta name="build" content="29 Nov · 23">
 <title>Studio Lights</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -16,7 +16,7 @@
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;margin:0}
-body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;color:var(--text);overscroll-behavior:none;-webkit-user-select:none;user-select:none}
+body{background:var(--bg);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;color:var(--text);overscroll-behavior:none;-webkit-user-select:none;user-select:none}
 button,input{font:inherit;color:inherit}
 button{cursor:pointer;border:0;background:none;padding:0}
 h1,h2,p{margin:0}
@@ -28,13 +28,14 @@ body.t-light,body.t-day{--text:#0B0C10;--mute:#3A404C;--acc:#FFB224;--onacc:#0A0
 body.t-light{--bg:radial-gradient(70% 45% at 10% 0%,rgba(255,170,80,.60),transparent 70%),radial-gradient(60% 40% at 100% 35%,rgba(90,150,255,.55),transparent 70%),radial-gradient(70% 45% at 25% 100%,rgba(200,120,255,.42),transparent 70%),#DDE2EC;--glass:rgba(255,255,255,.62);--ctl:rgba(255,255,255,.80);--line:rgba(255,255,255,.95);--track:rgba(11,12,16,.14);--off:rgba(11,12,16,.24);--sh:0 10px 30px rgba(40,50,80,.24),inset 0 1px 0 #fff}
 body.t-day{--bg:#fff;--glass:#ECEEF3;--ctl:#fff;--line:rgba(11,12,16,.45);--track:rgba(11,12,16,.16);--off:rgba(11,12,16,.32);--sh:0 2px 0 rgba(11,12,16,.14)}
 
-#stage{height:100vh;height:100dvh;display:flex;align-items:center;justify-content:center;background:var(--bg)}
+#stage{height:100vh;height:100dvh;display:flex;align-items:center;justify-content:center}
 #app{position:relative;width:100%;height:100%;overflow:hidden;display:flex;flex-direction:column;gap:12px;padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
 
 .glass{background:var(--glass);border:1px solid var(--line);box-shadow:var(--sh);-webkit-backdrop-filter:blur(26px) saturate(170%);backdrop-filter:blur(26px) saturate(170%)}
 .col{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;gap:12px}
 .scroll{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px;scrollbar-width:none}
 .scroll::-webkit-scrollbar{display:none}
+.scroll.bleed{margin:-10px -16px -30px;padding:10px 16px 30px}
 .hdr{flex:none;display:flex;align-items:center;gap:10px;min-height:48px}
 .hdr .tt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .hdr h1{font-size:26px;line-height:28px;font-weight:700;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -72,7 +73,7 @@ body.t-day{--bg:#fff;--glass:#ECEEF3;--ctl:#fff;--line:rgba(11,12,16,.45);--trac
 
 .tile{flex:1 0 84px;border-radius:22px;padding:0 12px 0 14px;display:flex;align-items:center;gap:10px;background:linear-gradient(0deg,var(--tintc,transparent),var(--tintc,transparent)),var(--glass);border-color:var(--tagb,var(--line))}
 .role{flex:none;height:20px;padding:0 7px;border-radius:6px;font-size:11px;font-weight:800;letter-spacing:.06em;color:#0A0A0B;display:inline-flex;align-items:center}
-.chips{flex:none;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;-webkit-touch-callout:none}
+.chips{flex:none;margin:-10px -16px -30px;padding:10px 16px 30px;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;-webkit-touch-callout:none}
 .chips::-webkit-scrollbar{display:none}
 .chip{flex:none;height:48px;padding:0 16px;border-radius:24px;font-size:15px;font-weight:700;white-space:nowrap;display:flex;align-items:center;gap:8px}
 .chip.live{background:var(--sel);color:var(--onsel)}

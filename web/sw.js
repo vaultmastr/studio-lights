@@ -1,6 +1,6 @@
 // Offline cache: the whole app is a handful of static files, so cache them all and serve
 // cache-first. Bump VERSION when files change; a new version installs in the background.
-const VERSION = 'studio-lights-v25';
+const VERSION = 'studio-lights-v26';
 const FILES = ['./', './index.html', './app.js', './ui.js', './protocols.js', './smallrig.js', './manifest.webmanifest', './icon.svg', './icon-180.png', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));

@@ -108,7 +108,7 @@ function vList(selId) {
     + '<section class="panel glass" style="flex:none;gap:12px"><div class="row" style="align-items:center;gap:12px"><div class="tx" style="flex:1"><span class="lbl">Master</span><b>All lights</b></div>'
     + `<span class="num" style="font-size:28px" data-t="master"></span>${tog('toggleAll', '', svc.anyOn(), 'All lights on or off', true)}</div>`
     + `<div class="row" style="height:44px">${fader('master', 'fill', 'Master brightness')}</div></section>`
-    + `<div class="scroll">${LS.map((l) => tile(l, l.id === selId)).join('')}</div>`;
+    + `<div class="scroll bleed">${LS.map((l) => tile(l, l.id === selId)).join('')}</div>`;
 }
 const subLine = () => `${okCount()} of ${LS.length} connected${svc.demo ? ' · demo' : ''}`;
 function vLights() {
@@ -155,7 +155,7 @@ function vLight(withBack) {
 function vLightSet() {
   const l = cur(); if (!l) return '';
   const k = l.st.k, f = svc.finding;
-  return `<header class="hdr"><button class="ib glass" data-act="nav" data-arg="light" aria-label="Back to light">${I.back}</button><div class="tt"><h1 style="font-size:24px">Light settings</h1><span class="sub">${esc(l.name)}${l.model ? ' · ' + esc(l.model) : ''} · ${esc(l.brand)}</span></div></header><div class="scroll" style="gap:12px">`
+  return `<header class="hdr"><button class="ib glass" data-act="nav" data-arg="light" aria-label="Back to light">${I.back}</button><div class="tt"><h1 style="font-size:24px">Light settings</h1><span class="sub">${esc(l.name)}${l.model ? ' · ' + esc(l.model) : ''} · ${esc(l.brand)}</span></div></header><div class="scroll bleed" style="gap:12px">`
     + `<section class="panel glass" style="flex:none"><label class="lbl" for="nm">Name</label><div class="row"><input class="field" id="nm" maxlength="20" value="${esc(l.name)}" enterkeyhint="done" style="flex:1"><button class="pri" data-act="saveName">${S.nameSaved ? 'Saved' : 'Save'}</button></div></section>`
     + `<section class="panel glass" style="flex:none"><h2 class="lbl">Role</h2><div class="grid" style="grid-template-columns:repeat(6,1fr);gap:6px">${ROLES.map((r) => `<button class="pick${l.role === r ? ' on' : ''}" data-act="role" data-arg="${r}" aria-pressed="${l.role === r}">${r}</button>`).join('')}</div></section>`
     + `<section class="panel glass" style="flex:none"><h2 class="lbl">Tag colour</h2><div class="grid" style="grid-template-columns:repeat(8,1fr);gap:6px">${TAGS.map((t) => `<button class="pick${l.tag === t[0] ? ' on' : ''}" style="background:${t[0]}" data-act="tag" data-arg="${t[0]}" aria-label="${t[1]}" aria-pressed="${l.tag === t[0]}"></button>`).join('')}</div></section>`
@@ -192,7 +192,7 @@ function vHub(noSeg) {
   h += banners()
     + `<section class="panel glass" style="flex:none;padding:6px 16px;gap:0"><div class="kv" style="flex:0 0 46px"><span>Network</span><b style="color:var(${hb.ok ? '--ok' : '--bad'})">${hb.ok ? esc(hb.wifi || 'Only its own StudioLights') : 'Not reachable'}</b></div><div class="kv" style="flex:0 0 46px"><span>Address</span><b class="num">${esc(hb.wifi ? 'studiolights.local · ' + hb.ip : hb.ip || '192.168.4.1')}</b></div><div class="kv" style="flex:0 0 46px"><span>Signal</span><b>${hb.wifi ? sigBars(rssiBars(hb.rssi) || 1, 16) : '–'}</b></div></section>`
     + `<div class="row" style="flex:none"><button class="sec" style="flex:1;font-size:16px" data-act="look"${hb.ok ? '' : ' disabled'}>${hb.look === 'busy' ? 'Looking…' : esc(hb.look || 'Look for lights')}</button>`
-    + `<button class="sec upd" style="font-size:16px" data-act="update"${hb.ok || typeof hb.upd === 'number' ? '' : ' disabled'}><i id="updbar" style="width:${typeof hb.upd === 'number' ? hb.upd : 0}%"></i><span id="updtx">${hb.upd === 'done' ? 'Hub is up to date' : typeof hb.upd === 'number' ? 'Updating ' + hb.upd + '%' : 'Update hub'}</span></button></div>`
+    + `<button class="sec upd" style="font-size:16px" data-act="update"${hb.ok || typeof hb.upd === 'number' ? '' : ' disabled'}><i id="updbar" style="width:${typeof hb.upd === 'number' ? hb.upd : 0}%"></i><span id="updtx">${hb.upd === 'done' ? 'Hub is up to date' : hb.upd === 'restarting' ? 'Restarting…' : typeof hb.upd === 'number' ? 'Updating ' + hb.upd + '%' : 'Update hub'}</span></button></div>`
     + `<section class="panel glass" style="flex:1;gap:8px"><h2 class="lbl">Wi‑Fi networks · saved</h2><div class="scroll" style="gap:8px">${hb.nets.map((n) => netRow(n, true, hb)).join('')}${hb.nets.length ? '' : '<p class="sub">None yet. Find your Wi‑Fi below.</p>'}`;
   if (hb.joinFailed) h += `<p style="font-size:15px;font-weight:700;color:var(--bad)">Couldn’t join ${esc(hb.joinFailed)}. Check the password and try again.</p>`;
   if (others) {
@@ -254,13 +254,31 @@ function sync() {
   });
   app.querySelectorAll('[data-bg]').forEach((e) => (e.style.background = B[e.dataset.bg]()));
 }
+function patchKids(a, b) {
+  const an = a.childNodes, bn = [...b.childNodes];
+  bn.forEach((n, i) => { const o = an[i]; if (!o) a.appendChild(n); else patchNode(o, n); });
+  while (a.childNodes.length > bn.length) a.removeChild(a.lastChild);
+}
+function patchNode(o, n) {
+  if (o.nodeType !== n.nodeType || o.nodeName !== n.nodeName || (o.nodeType === 1 && o.id !== n.id)) { o.replaceWith(n); return; }
+  if (o.nodeType !== 1) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; return; }
+  for (const { name } of [...o.attributes]) if (!n.hasAttribute(name)) o.removeAttribute(name);
+  for (const { name, value } of [...n.attributes]) {
+    if (name === 'value' && (o.tagName === 'INPUT' || o.tagName === 'TEXTAREA')) continue;  // what's typed stays
+    if (o.getAttribute(name) !== value) o.setAttribute(name, value);
+  }
+  if (o.tagName === 'svg' ? o.innerHTML !== n.innerHTML : true) patchKids(o, n);
+}
 function render() {
   if (drag) { pending = true; return; }
   pending = false;
   LS = svc.lights();
   const isLap = lap();
   document.body.className = 't-' + S.theme + (isLap ? ' lap' : '');
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', S.theme === 'light' || S.theme === 'day' ? '#DDE2EC' : '#07080C');
+  // Safari paints its bars from html's colour and theme-color: keep both on the mode's base colour.
+  const base = { dark: '#07080C', black: '#000000', light: '#DDE2EC', day: '#FFFFFF' }[S.theme] || '#07080C';
+  document.documentElement.style.backgroundColor = base;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', base);
   if (!get(S.sel)) S.sel = LS[0] ? LS[0].id : null;
   if ((S.page === 'light' || S.page === 'lightset') && !cur()) S.page = 'lights';
   bind();
@@ -276,7 +294,11 @@ function render() {
     const v = S.page === 'light' ? vLight(true) : S.page === 'lightset' ? vLightSet() : S.page === 'hub' ? vHub() : S.page === 'display' ? vDisplay() : vLights();
     h = `<div class="col">${v}</div>${S.page === 'lights' || S.page === 'hub' || S.page === 'display' ? tabs('tabs') : ''}`;
   }
-  app.innerHTML = h + (S.sheet ? sheet() : '');
+  // Update the screen in place: only the bits that changed are touched, so scrolling, focus and the
+  // keyboard stay exactly where they are. A new page starts fresh (and at the top).
+  const html = h + (S.sheet ? sheet() : ''), view = S.page + (isLap ? ':lap' : '');
+  if (app.dataset.view !== view) { app.innerHTML = html; app.dataset.view = view; }
+  else { const t = document.createElement('div'); t.innerHTML = html; patchKids(app, t); }
   Object.keys(keep).forEach((id) => { const el = document.getElementById(id); if (el && (id === 'pw' || id === 'sn' || id === 'ap' || keep[id][1])) { el.value = keep[id][0]; if (keep[id][1]) el.focus(); } });
   sync();
 }
@@ -381,7 +403,16 @@ window.addEventListener('resize', render);
 // iPhone keyboard (numbers back to letters) and makes the page jump. Background updates wait
 // until the field is left; taps still update the screen straight away.
 const typing = () => { const a = document.activeElement; return !!a && app.contains(a) && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA'); };
-svc.onChange(() => { if (drag || typing()) pending = true; else render(); });
+// While a finger is down or the list is still moving, background updates wait (taps still render).
+let touching = false, lastScroll = 0;
+const busy = () => touching || Date.now() - lastScroll < 300;
+app.addEventListener('touchstart', () => { touching = true; }, { passive: true, capture: true });
+const lift = () => { touching = false; setTimeout(flush, 350); };
+app.addEventListener('touchend', lift, { passive: true, capture: true });
+app.addEventListener('touchcancel', lift, { passive: true, capture: true });
+app.addEventListener('scroll', () => { lastScroll = Date.now(); setTimeout(flush, 350); }, { passive: true, capture: true });
+function flush() { if (pending && !drag && !typing() && !busy()) render(); }
+svc.onChange(() => { if (drag || typing() || busy()) pending = true; else render(); });
 app.addEventListener('focusout', () => setTimeout(() => { if (pending && !drag && !typing()) render(); }, 400));
 applySystem(); render();
 window.SLUI = { S, render };
