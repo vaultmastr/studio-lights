@@ -222,13 +222,17 @@ static void loadLights() {
 static void markSave() { saveDirty = true; saveAt = millis() + 3000; }
 
 // ---------- WebSocket ----------
+static String joining, joinFailed;
+static uint32_t joinStart = 0;
 static String helloJson() {
   JsonDocument d; d["t"] = "hello"; d["name"] = hostName; d["kind"] = "hub"; d["version"] = FW_VERSION;
   bool on = WiFi.status() == WL_CONNECTED;
   d["online"] = on;
   if (on) { d["wifi"] = WiFi.SSID(); d["ip"] = WiFi.localIP().toString(); }
   JsonArray a = d["nets"].to<JsonArray>();
-  for (auto &n : nets) { JsonObject o = a.add<JsonObject>(); o["ssid"] = n.ssid; o["hotspot"] = n.hotspot; }
+  for (auto &n : nets) a.add(n.ssid);
+  if (joining.length()) d["joining"] = joining;
+  if (joinFailed.length()) d["joinFailed"] = joinFailed;
   String s; serializeJson(d, s); return s;
 }
 static void broadcastState(Light *l) {
@@ -247,12 +251,15 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
   String t = m["t"] | "";
   if (t == "scan") { scanRequested = true; return; }
   if (t == "update") { updateRequested = true; return; }
+  if (t == "wifiscan") { requestScan(); return; }
   if (t == "wifi") {
     String ssid = m["ssid"] | "";
-    if (m["remove"] | false) removeNet(ssid);
-    else if (ssid.length()) addNet(ssid, m["pass"] | "", m["hotspot"] | false);
-    reconnectNow();
-    String h = helloJson(); ws.textAll(h);
+    if (m["remove"] | false) { removeNet(ssid); ws.textAll(helloJson()); return; }
+    if (!ssid.length()) return;
+    addNet(ssid, m["pass"] | "", false);
+    joining = ssid; joinStart = millis(); joinFailed = "";
+    joinNow(ssid);
+    ws.textAll(helloJson());
     return;
   }
   String id = m["id"] | "";
@@ -754,6 +761,11 @@ void loop() {
   if (anyLost && !scanning && millis() - lastScan > 90000) startScan();
 
   if (saveDirty && (int32_t)(millis() - saveAt) > 0) { saveDirty = false; saveLights(); }
+  if (scanReady) { scanReady = false; ws.textAll(scanJson); }
+  if (joining.length()) {
+    if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == joining) { joining = ""; ws.textAll(helloJson()); }
+    else if (millis() - joinStart > 20000) { joinFailed = joining; joining = ""; ws.textAll(helloJson()); }
+  }
   static wl_status_t lastWifi = WL_IDLE_STATUS;
   if (WiFi.status() != lastWifi) { lastWifi = WiFi.status(); ws.textAll(helloJson()); if (lastWifi == WL_CONNECTED) Serial.printf("On %s as %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str()); }
   delay(2);

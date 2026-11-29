@@ -35,7 +35,6 @@ button{background:#ffb547;color:#1a1205;font-weight:600;border:0}small{color:#99
 <h2>%HOST% setup</h2><form method=post action=/setup>
 <label>Studio Wi-Fi name (optional)<input name=ssid value="%SSID%"></label>
 <label>Wi-Fi password<input name=pass type=password placeholder="leave blank to keep current"></label>
-<label style="display:flex;gap:8px;align-items:center"><input type=checkbox name=hotspot style="width:auto;margin:0"> This is my phone's Personal Hotspot</label>
 <label>Device name (becomes NAME.local)<input name=host value="%HOST%" pattern="[a-z0-9-]+" required></label>
 <button>Save and restart</button></form><small>%INFO%</small></body></html>)HTML";
 
@@ -49,7 +48,7 @@ inline String setupPage() {
   return s;
 }
 
-// Saved Wi-Fi networks, tried in order: van/studio Wi-Fi first, the phone's Personal Hotspot last. Stored as JSON in NVS.
+// Saved Wi-Fi networks; the hub joins the strongest one on air and keeps its own StudioLights network too. Stored as JSON in NVS.
 struct Net { String ssid, pass; bool hotspot; };
 inline std::vector<Net> nets;
 inline void loadNets() {
@@ -76,8 +75,7 @@ inline void addNet(const String &ssid, const String &pass, bool hotspot) {
   String keep = pass;
   for (size_t i = 0; i < nets.size(); i++) if (nets[i].ssid == ssid) { if (!keep.length()) keep = nets[i].pass; nets.erase(nets.begin() + i); break; }
   Net n{ssid, keep, hotspot};
-  // Van/studio Wi-Fi first, the phone's hotspot after: the phone keeps its own internet either way.
-  if (hotspot) nets.push_back(n); else { size_t i = 0; while (i < nets.size() && !nets[i].hotspot) i++; nets.insert(nets.begin() + i, n); }
+  nets.push_back(n);
   saveNets();
 }
 inline void removeNet(const String &ssid) {
@@ -94,11 +92,29 @@ inline void beginNet(const Net &n) {
   joinedSsid = n.ssid;
   Serial.printf("Joining Wi-Fi '%s'%s\n", n.ssid.c_str(), n.hotspot ? " (phone hotspot, 172.20.10.9)" : "");
 }
-// Pick the first saved network that's on air from a scan result.
+// Pick the strongest saved network on air from a scan result.
 inline int pickNet(int found) {
+  int best = -1, bestRssi = -1000;
   for (size_t k = 0; k < nets.size(); k++)
-    for (int i = 0; i < found; i++) if (WiFi.SSID(i) == nets[k].ssid) return (int)k;
-  return -1;
+    for (int i = 0; i < found; i++) if (WiFi.SSID(i) == nets[k].ssid && WiFi.RSSI(i) > bestRssi) { best = (int)k; bestRssi = WiFi.RSSI(i); }
+  return best;
+}
+// Networks around the hub, for the app's Wi-Fi list.
+inline bool appScan = false, scanReady = false;
+inline String scanJson;
+inline void requestScan() { appScan = true; if (WiFi.scanComplete() != WIFI_SCAN_RUNNING) WiFi.scanNetworks(true); }
+inline void buildScanJson(int found) {
+  String j = "{\"t\":\"wifilist\",\"nets\":[";
+  std::vector<String> seen;
+  for (int i = 0; i < found; i++) {
+    String ss = WiFi.SSID(i); if (!ss.length()) continue;
+    bool dup = false; for (auto &x : seen) if (x == ss) dup = true;
+    if (dup) continue; seen.push_back(ss);
+    ss.replace("\\", "\\\\"); ss.replace("\"", "\\\"");
+    if (seen.size() > 1) j += ",";
+    j += "{\"ssid\":\"" + ss + "\",\"rssi\":" + String(WiFi.RSSI(i)) + ",\"lock\":" + (WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "false" : "true") + "}";
+  }
+  scanJson = j + "]}"; scanReady = true; appScan = false;
 }
 inline bool joinWifi(const String &ssid, const String &pass, int tries) {
   WiFi.begin(ssid.c_str(), pass.c_str());
@@ -109,22 +125,22 @@ inline bool joinWifi(const String &ssid, const String &pass, int tries) {
 }
 inline bool hubMode = false;
 inline uint32_t lastJoinTry = 0;
-inline bool onHotspot = false;
-// Hub: keep trying saved networks in the background, and hop from the phone's hotspot to the
-// van Wi-Fi as soon as that's in range again (rescans every minute while on the hotspot).
+// Hub: when not on a Wi-Fi, keep scanning and join the strongest saved network on air.
 inline void keepJoined() {
-  if (!hubMode || nets.empty()) return;
-  bool up = WiFi.status() == WL_CONNECTED;
+  if (!hubMode) return;
   int sc = WiFi.scanComplete();
   if (sc >= 0) {
+    if (appScan) buildScanJson(sc);
     int k = pickNet(sc); WiFi.scanDelete();
-    lastJoinTry = millis();
-    if (k >= 0 && (!up || (onHotspot && !nets[k].hotspot))) { onHotspot = nets[k].hotspot; WiFi.disconnect(false); delay(50); beginNet(nets[k]); }
+    if (k >= 0 && WiFi.status() != WL_CONNECTED && millis() - lastJoinTry > 15000) { lastJoinTry = millis(); beginNet(nets[k]); }
     return;
   }
-  if (sc == WIFI_SCAN_RUNNING) return;
-  uint32_t every = up ? (onHotspot ? 60000 : 0) : 20000;
-  if (every && millis() - lastJoinTry > every) { lastJoinTry = millis(); WiFi.scanNetworks(true); }
+  if (sc == WIFI_SCAN_RUNNING || nets.empty() || WiFi.status() == WL_CONNECTED) return;
+  if (millis() - lastJoinTry > 20000) WiFi.scanNetworks(true);
+}
+// Join one saved network now (just added in the app).
+inline void joinNow(const String &ssid) {
+  for (auto &n : nets) if (n.ssid == ssid) { WiFi.disconnect(false); delay(50); lastJoinTry = millis(); beginNet(n); return; }
 }
 inline void reconnectNow() { lastJoinTry = 0; WiFi.disconnect(false); }
 
@@ -147,7 +163,7 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
       int found = WiFi.scanNetworks(false);
       int k = pickNet(found); WiFi.scanDelete();
       if (k >= 0) {
-        onHotspot = nets[k].hotspot; beginNet(nets[k]);
+        beginNet(nets[k]);
         for (int i = 0; i < 30 && WiFi.status() != WL_CONNECTED; i++) delay(500);
       }
       lastJoinTry = millis();

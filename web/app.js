@@ -454,9 +454,17 @@ class Hub {
   }
   open() {
     try { this.ws = new WebSocket(this.url()); } catch (e) { return notice(`Can't open ${this.addr}: ${e.message}`); }
-    this.ws.onopen = () => { this.ok = true; renderHubs(); };
+    this.ws.onopen = () => { this.ok = true; this.warned = false; clearTimeout(this.lostT); renderHubs(); };
     this.ws.onclose = () => {
       this.ok = false; renderHubs();
+      // Still unreachable after a few seconds: almost always the phone and hub are on different Wi-Fi.
+      clearTimeout(this.lostT);
+      if (!this.warned) this.lostT = setTimeout(() => {
+        if (this.ok || hubs.get(this.addr) !== this) return;
+        this.warned = true;
+        const last = store.get('sl.hubwifi', null);
+        notice(`Can't reach the hub. Your phone and the hub are probably on different Wi-Fi. Switch your phone to ${last?.wifi ? '“' + last.wifi + '” (the hub’s Wi-Fi) or ' : ''}“StudioLights” (password studiolights).`, true);
+      }, 6000);
       for (const id of this.known) lights.get(id)?.setStatus('off', 'Hub offline');
       if (hubs.get(this.addr) === this) setTimeout(() => this.open(), 3000);
     };
@@ -465,6 +473,8 @@ class Hub {
   send(obj) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(obj)); }
   onMsg(m) {
     if (m.t === 'hello') { this.name = m.name || this.addr; this.info = m; renderHubs(); if ($('#dlgHubs').open) openHubs(); }
+    if (m.t === 'wifilist') { this.wifiList = m.nets.sort((a, b) => b.rssi - a.rssi); if ($('#dlgHubs').open) openHubs(); }
+    if (m.t === 'hello' && m.online) store.set('sl.hubwifi', { wifi: m.wifi, ip: m.ip });
     if (m.t === 'update') { this.updating = !m.done; notice(`${this.name}: ${m.msg}`, true); if ($('#dlgHubs').open) openHubs(); }
     if (m.t === 'lights') {
       const seen = new Set();
@@ -897,26 +907,47 @@ function openHubs() {
     const nm = el('b', null, h.name); nm.style.flex = '1'; head.append(nm, el('span', 'lede', i.version ? 'v ' + i.version : ''));
     card.append(head);
     const where = i.online
-      ? `On ${i.wifi} at ${i.ip}${i.ip === '172.20.10.9' ? ' (your phone hotspot)' : ''}. Open http://studiolights.local or http://${i.ip} while on that Wi-Fi.`
-      : 'Not on any Wi-Fi yet. Join the StudioLights network and open http://192.168.4.1.';
+      ? `On “${i.wifi}” at ${i.ip}. On that Wi-Fi, open http://studiolights.local (or http://${i.ip}). It also keeps its own “StudioLights” Wi-Fi (http://192.168.4.1).`
+      : i.joining ? `Joining “${i.joining}”… Your phone may drop off StudioLights for a few seconds.`
+      : 'Only on its own “StudioLights” Wi-Fi (http://192.168.4.1). Pick a Wi-Fi below to put it on that too.';
     card.append(el('p', 'lede', where));
+    if (i.joinFailed) { const f = el('p', 'lede', `Couldn't join “${i.joinFailed}”. Check the password and try again.`); f.style.color = 'var(--bad)'; card.append(f); }
+    if (i.online && h.asked === i.wifi) {
+      const ok = el('div', 'banner');
+      ok.innerHTML = `<div class="t"></div><div class="d"></div>`;
+      ok.firstChild.textContent = `Hub is on “${i.wifi}”.`;
+      ok.lastChild.textContent = `Now switch your phone to “${i.wifi}” and open http://studiolights.local (or http://${i.ip}). Add that to your Home Screen.`;
+      card.append(ok);
+    }
     // saved networks
-    card.append(el('div', 'eyebrow', 'Wi-Fi the hub joins'));
-    for (const n of i.nets || []) {
+    card.append(el('div', 'eyebrow', 'Saved Wi-Fi (joins the strongest one around)'));
+    for (const ssid of i.nets || []) {
       const row = el('div'); row.style.cssText = 'display:flex;align-items:center;gap:10px;min-height:44px';
-      const t = el('span', null, n.ssid + (n.hotspot ? ' · phone hotspot' : '') + (i.online && i.wifi === n.ssid ? ' · joined' : '')); t.style.flex = '1';
-      const rm = el('button', 'linkish', 'Remove'); rm.onclick = () => h.send({ t: 'wifi', ssid: n.ssid, remove: true });
+      const t = el('span', null, ssid + (i.online && i.wifi === ssid ? ' · joined' : '')); t.style.flex = '1';
+      const rm = el('button', 'linkish', 'Remove'); rm.onclick = () => h.send({ t: 'wifi', ssid, remove: true });
       row.append(t, rm); card.append(row);
     }
-    if (!(i.nets || []).length) card.append(el('p', 'lede', 'None yet. Add your van Wi-Fi and your phone’s hotspot below.'));
-    const form = el('div'); form.style.cssText = 'display:flex;flex-direction:column;gap:10px';
-    form.innerHTML = `<div class="field"><label class="eyebrow">Wi-Fi name</label><input class="small" autocapitalize="off" autocomplete="off" placeholder="Van Wi-Fi or your iPhone's name"></div>
-      <div class="field"><label class="eyebrow">Password</label><input class="small" type="password" autocomplete="off"></div>
-      <label class="check"><input type="checkbox"> This is my phone’s Personal Hotspot (hub takes 172.20.10.9)</label>`;
-    const [ss, pw] = form.querySelectorAll('input.small'), hs = form.querySelector('input[type=checkbox]');
-    const add = el('button', 'btn acc', 'Add Wi-Fi'); add.disabled = !h.ok;
-    add.onclick = () => { if (!ss.value.trim()) return ss.focus(); h.send({ t: 'wifi', ssid: ss.value.trim(), pass: pw.value, hotspot: hs.checked }); add.textContent = 'Added. Joining…'; };
-    form.append(add); card.append(form);
+    if (!(i.nets || []).length) card.append(el('p', 'lede', 'None yet.'));
+    // nearby networks: tap one, type the password, join
+    const find = el('button', 'btn acc', h.wifiList ? 'Look again' : 'Find Wi-Fi networks'); find.disabled = !h.ok;
+    find.onclick = () => { h.wifiList = null; h.pick = null; h.send({ t: 'wifiscan' }); find.textContent = 'Looking…'; find.disabled = true; };
+    card.append(find);
+    for (const n of h.wifiList || []) {
+      const bars = n.rssi > -60 ? 'Strong' : n.rssi > -72 ? 'OK' : 'Weak';
+      const b = el('button', 'opt'); b.style.minHeight = '60px';
+      b.innerHTML = '<span style="flex:1"><span class="t" style="font-size:17px"></span><span class="d"></span></span>';
+      b.querySelector('.t').textContent = n.ssid; b.querySelector('.d').textContent = `${bars} signal${n.lock ? '' : ' · open'}${(i.nets || []).includes(n.ssid) ? ' · saved' : ''}`;
+      b.onclick = () => { h.pick = n.ssid; openHubs(); };
+      card.append(b);
+      if (h.pick === n.ssid) {
+        const f = el('div'); f.style.cssText = 'display:flex;flex-direction:column;gap:10px';
+        f.innerHTML = '<div class="field"><label class="eyebrow">Password</label><input class="small" type="password" autocomplete="off" enterkeyhint="go"></div>';
+        const pw = f.querySelector('input'); const go = el('button', 'btn acc', `Join “${n.ssid}”`);
+        go.onclick = () => { h.send({ t: 'wifi', ssid: n.ssid, pass: pw.value }); h.asked = n.ssid; h.pick = null; h.wifiList = null; openHubs(); };
+        pw.onkeydown = (e) => e.key === 'Enter' && go.click();
+        f.append(go); card.append(f); setTimeout(() => pw.focus(), 50);
+      }
+    }
     const two = el('div', 'two');
     const upd = el('button', 'btn', h.updating ? 'Updating…' : 'Update hub'); upd.disabled = !h.ok || h.updating;
     upd.onclick = () => { h.updating = true; h.send({ t: 'update' }); upd.textContent = 'Updating…'; upd.disabled = true; };

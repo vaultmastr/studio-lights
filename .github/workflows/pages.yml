@@ -38,8 +38,9 @@ jobs:
           for f in /tmp/hubdata/*.js /tmp/hubdata/*.html /tmp/hubdata/*.svg /tmp/hubdata/*.webmanifest; do gzip -9 "$f"; done
           du -sh /tmp/hubdata
           cd firmware/hub
-          PLATFORMIO_BUILD_FLAGS="-DFW_VERSION=\\\"${GITHUB_SHA::7}\\\"" PLATFORMIO_DATA_DIR=/tmp/hubdata pio run
-          PLATFORMIO_DATA_DIR=/tmp/hubdata pio run -t buildfs
+          export PLATFORMIO_BUILD_FLAGS="-DFW_VERSION=\\\"${GITHUB_SHA::7}\\\"" PLATFORMIO_DATA_DIR=/tmp/hubdata
+          pio run -t buildfs
+          pio run
           out=../../web/firmware/hub && mkdir -p $out
           cp .pio/build/hub/bootloader.bin .pio/build/hub/partitions.bin .pio/build/hub/firmware.bin .pio/build/hub/littlefs.bin $out/
           cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin $out/
