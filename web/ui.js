@@ -90,7 +90,7 @@ function stat(l) {
 const fader = (key, cls, label, bg) => `<div class="fader ${cls}" data-f="${key}" data-p="${key}" tabindex="0" role="slider" aria-label="${label}"${bg ? ` data-bg="${bg}"` : ''}></div>`;
 function tile(l, sel) {
   const live = l.st.k === 'ok', on = live && l.on, c = rgbOf(l), k = 'b_' + l.id;
-  const sub = l.model ? `${esc(l.model)} · ${esc(l.brand)}` : esc(l.brand);
+  const sub = l.ext ? `${esc(l.model || l.brand)} · via extender` : l.model ? `${esc(l.model)} · ${esc(l.brand)}` : esc(l.brand);
   const top = `<div class="row" style="flex:none;align-items:center;gap:10px"><button class="tmain" data-act="open" data-arg="${l.id}" aria-label="Open ${esc(l.name)}"><span class="orb${on ? '' : ' dim'}" style="background:${css(c)}${on ? ';box-shadow:0 0 22px ' + css(c, 0.75) : ''}"></span>`
     + `<span class="tx"><span class="row" style="align-items:center;gap:7px"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${live ? sigBars(l.sig) : stat(l)}</span><b>${esc(l.name)}</b><span class="sub">${sub}</span></span></button>`
     + (live ? tog('toggle', l.id, on, l.name + ' on or off') : '') + '</div>';
@@ -138,7 +138,7 @@ function vLight(withBack) {
   const l = cur();
   if (!l) return '';
   const k = l.st.k, ok = k === 'ok';
-  const sub = l.model ? `${esc(l.model)} · ${esc(l.brand)}` : esc(l.brand);
+  const sub = (l.model ? `${esc(l.model)} · ${esc(l.brand)}` : esc(l.brand)) + (l.ext ? ' · via range extender' : '');
   let h = `<header class="hdr">${withBack ? `<button class="ib glass" data-act="nav" data-arg="lights" aria-label="Back to lights">${I.back}</button>` : ''}`
     + (withBack ? '' : `<span class="orb" data-bg="swatch" style="width:48px;height:48px;border-radius:16px;border-color:${l.tag};border-width:3px"></span>`)
     + `<div class="tt"><h1 class="wrap2" style="font-size:24px">${esc(l.name)}</h1><span class="row sub" style="align-items:center;gap:6px;white-space:nowrap"><span class="role" style="background:${l.tag}">${esc(l.role)}</span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis">${sub}</span></span></div>`
@@ -224,7 +224,7 @@ function vHub(noSeg) {
   }
   const others = hb.found ? hb.found.filter((n) => !hb.nets.includes(n)) : null;
   h += banners()
-    + `<section class="panel glass" style="flex:none;padding:6px 16px;gap:0"><div class="kv" style="flex:0 0 46px"><span>Network</span><b style="color:var(${hb.ok ? '--ok' : '--bad'})">${hb.ok ? esc(hb.wifi || 'Only its own StudioLights') : 'Not reachable'}</b></div><div class="kv" style="flex:0 0 46px"><span>Address</span><b class="num">${esc(hb.wifi ? 'studiolights.local · ' + hb.ip : hb.ip || '192.168.4.1')}</b></div><div class="kv" style="flex:0 0 46px"><span>Signal</span><b>${hb.wifi ? sigBars(rssiBars(hb.rssi) || 1, 16) : '–'}</b></div></section>`
+    + `<section class="panel glass" style="flex:none;padding:6px 16px;gap:0"><div class="kv" style="flex:0 0 46px"><span>Network</span><b style="color:var(${hb.ok ? '--ok' : '--bad'})">${hb.ok ? esc(hb.wifi || 'Only its own StudioLights') : 'Not reachable'}</b></div><div class="kv" style="flex:0 0 46px"><span>Address</span><b class="num">${esc(hb.wifi ? 'studiolights.local · ' + hb.ip : hb.ip || '192.168.4.1')}</b></div><div class="kv" style="flex:0 0 46px"><span>Signal</span><b>${hb.wifi ? sigBars(rssiBars(hb.rssi) || 1, 16) : '–'}</b></div>${(hb.exts || []).map((x, k) => `<div class="kv" style="flex:0 0 46px"><span>Range extender${hb.exts.length > 1 ? ' ' + (k + 1) : ''}</span><b style="color:var(--ok)">Linked · ${x.lights} light${x.lights === 1 ? '' : 's'}</b></div>`).join('')}</section>`
     + `<div class="row" style="flex:none"><button class="sec" style="flex:1;font-size:16px" data-act="look"${hb.ok ? '' : ' disabled'}>${hb.look === 'busy' ? 'Looking…' : esc(hb.look || 'Look for lights')}</button>`
     + `<button class="sec upd" style="font-size:16px" data-act="update"${hb.ok || typeof hb.upd === 'number' ? '' : ' disabled'}><i id="updbar" style="width:${typeof hb.upd === 'number' ? hb.upd : 0}%"></i><span id="updtx">${hb.upd === 'done' ? 'Hub is up to date' : hb.upd === 'restarting' ? 'Restarting…' : typeof hb.upd === 'number' ? 'Updating ' + hb.upd + '%' : 'Update hub'}</span></button></div>`
     + `<section class="panel glass" style="flex:1;gap:8px"><h2 class="lbl">Wi‑Fi networks · saved</h2><div class="scroll" style="gap:8px">${hb.nets.map((n) => netRow(n, true, hb)).join('')}${hb.nets.length ? '' : '<p class="sub">None yet. Find your Wi‑Fi below.</p>'}`;

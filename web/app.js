@@ -541,6 +541,7 @@ class Hub {
     if (!l) { l = new HubLight(id, this, r.id); lights.set(id, l); }
     l.name = r.name; l.kind = r.kind; l.caps = r.caps; l.cfg = r.cfg || null; l.mac = r.mac || ''; l.bleName = r.bleName || ''; l.hubKey = r.id;
     l.rssi = r.connected ? r.rssi || 0 : 0;
+    l.ext = r.connected && r.via ? r.via : ''; // driven by a range extender
     l.hubMeta = { ...(r.role != null ? { role: r.role } : {}), ...(r.tag ? { tag: r.tag } : {}) }; l.model = r.kind === 'smallrig' ? 'RC 60C' : '';
     if (!l.dragging) Object.assign(l.state, r.state || {});
     l.status = r.connected ? 'ok' : 'wait'; l.error = r.connected ? '' : (r.error || 'Hub is connecting…');
@@ -676,7 +677,7 @@ function viewOf(l) {
   return {
     id: l.id, key: keyOf(l), name: l.name, role: m.role, tag: m.tag, model: modelOf(l), brand: brandOf(l),
     via: l instanceof HubLight ? 'hub' : l instanceof DemoLight ? (l.via || 'direct') : 'direct',
-    st, sig: st.k === 'ok' ? sigOf(l) : null,
+    ext: l.ext || '', st, sig: st.k === 'ok' ? sigOf(l) : null,
     on: !!s.on, mode: s.mode === 'hsi' && l.caps.rgb ? 'colour' : 'white', bri: s.bri, cct: clampK(l, s.cct), tint: Math.round((s.gm || 0) / 5), hue: s.hue, sat: s.sat,
     rgb: !!l.caps.rgb, gm: l.caps.gm !== false, cctMin: l.caps.cctMin || 2700, cctMax: l.caps.cctMax || 6500,
     neewer: l instanceof BleNeewerLight || (l instanceof HubLight && !!l.cfg),
@@ -1061,7 +1062,7 @@ const svc = {
       rssi: i.rssi || 0, version: i.version, nets: i.nets || [], found: h.wifiList ? h.wifiList.map((n) => n.ssid) : null, foundInfo: h.wifiList || [],
       scanning: !!h.scanning, joining: i.joining || h.moving || null, joinFailed: i.joinFailed || null, upd: h.upd ?? null, updMsg: h.updMsg || '',
       look: h.looking ? (h.looking.done ? (h.looking.found ? `Found ${h.looking.found} new light${h.looking.found > 1 ? 's' : ''}` : 'No new lights') : 'busy') : null,
-      appass: i.appass, rtt: h.rtt, canCopy: !!h.exp,
+      appass: i.appass, rtt: h.rtt, canCopy: !!h.exp, exts: i.exts || [],
     };
   },
   findNets() {
