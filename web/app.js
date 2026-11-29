@@ -81,6 +81,10 @@ class BleNeewerLight extends Light {
       this.push({ on: this.state.on, mode: this.state.mode }); // resend full state
     } catch (e) {
       this.ctl = null; try { this.device.gatt.disconnect(); } catch {}
+      if (this.device.gatt.connected === false && /NotFound|no services|not found|No Characteristics/i.test(`${e.name} ${e.message}`) && !/took too long/.test(e.message)) {
+        this.fatal = true;
+        return this.setStatus('off', `"${this.device.name || 'This device'}" connected but has no Neewer control service, so it isn't a Neewer light. Remove it in its settings and pick another.`);
+      }
       this.setStatus('off', 'Could not connect: ' + e.message);
     }
   }
@@ -266,6 +270,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 const NEEWER_NAMES = ['NEEWER', 'Neewer', 'NW', 'NWR', 'SL', 'NH-'];
+const NAMED = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'];
+const looksNeewer = (n) => /nwr|neewer|nee|^nw-|^nh-|sl/i.test(n || '');
 async function addBleLight(showAll = false, kind = 'neewer') {
   notice(showAll ? 'Opening the Bluetooth picker (all devices)…' : 'Opening the Bluetooth picker…');
   if (!navigator.bluetooth) return notice(noBleReason(), true);
@@ -280,7 +286,11 @@ async function addBleLight(showAll = false, kind = 'neewer') {
     : NEEWER_NAMES.map((namePrefix) => ({ namePrefix }));
   let device;
   try {
-    device = await pickDevice(showAll ? { acceptAllDevices: true, optionalServices } : { filters, optionalServices });
+    // "Show all" on iPhone means every device that has a name: Bluefy lists nameless devices as long codes
+    // nobody can tell apart. One filter per possible first character matches any name at all.
+    device = await pickDevice(showAll
+      ? (IOS ? { filters: NAMED.map((namePrefix) => ({ namePrefix })), optionalServices } : { acceptAllDevices: true, optionalServices })
+      : { filters, optionalServices });
   } catch (e) {
     // Ask after the fact: awaiting before requestDevice can use up the click that Chrome requires.
     let off = false; try { off = navigator.bluetooth.getAvailability && !(await navigator.bluetooth.getAvailability()); } catch {}
@@ -289,7 +299,7 @@ async function addBleLight(showAll = false, kind = 'neewer') {
       ? 'SmallRig not in the list? A SmallRig light hides while a phone is connected to it. Close SmallGoGo and turn Bluetooth off on your phone, then try again. Or show every device and pick it there.'
       : bleErrorText(e);
     return notice(msg, true, /cancel/i.test(e.message) && !showAll
-      ? { label: 'Light not in the list? Show every Bluetooth device', run: () => addBleLight(true, kind) }
+      ? { label: IOS ? 'Light not in the list? Show every device with a name' : 'Light not in the list? Show every Bluetooth device', run: () => addBleLight(true, kind) }
       : { label: 'Open Bluetooth check', run: () => { fillDiag(); $('#dlgDiag').showModal(); } });
   }
   try {
@@ -368,7 +378,12 @@ async function restoreBle() {
   const seen = new Set();
   for (const d of devices) {
     if (srSaved[d.id]) { seen.add(d.id); const l = new SmallRigLight(d, srSaved[d.id]); lights.set(l.id, l); render(l); l.connect(); continue; }
-    if (!bleSaved[d.id]) continue;
+    if (!bleSaved[d.id]) {
+      // Bluefy can keep a light it was given connected in the background. A connected light stops
+      // advertising and never shows in a picker again, so take it straight from the browser instead.
+      if (!looksNeewer(d.name) || lights.has('ble:' + d.id)) continue;
+      blog(`adopting "${d.name}" from the browser's remembered devices`);
+    }
     seen.add(d.id);
     const l = new BleNeewerLight(d, bleSaved[d.id]);
     lights.set(l.id, l); render(l); l.connect();
