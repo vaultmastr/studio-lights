@@ -1453,6 +1453,7 @@ const servedByHub = location.protocol === 'http:' && !/^(localhost|127\.|\[::1\]
 for (const a of store.get('sl.hubs', [])) addHub(a);
 if (servedByHub) addHub(location.host);
 blog(`start · Bluetooth API ${navigator.bluetooth ? 'yes' : 'NO'} · ${navigator.userAgent.slice(0, 80)}`);
+if (location.hash === '#hub') { history.replaceState(null, '', location.pathname); if (servedByHub) setTimeout(openHubs, 300); }
 restoreBle().catch((e) => { console.warn('restore', e); blog('restore failed ' + e.message); }).finally(() => setTimeout(trySilentSync, 500));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) for (const h of hubs.values()) h.ping(); });
 refreshEmpty();
