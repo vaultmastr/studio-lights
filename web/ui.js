@@ -256,6 +256,7 @@ function sync() {
 }
 function render() {
   if (drag) { pending = true; return; }
+  pending = false;
   LS = svc.lights();
   const isLap = lap();
   document.body.className = 't-' + S.theme + (isLap ? ' lap' : '');
@@ -376,6 +377,11 @@ app.addEventListener('pointerup', end); app.addEventListener('pointercancel', en
 window.addEventListener('resize', render);
 
 // The hub's Update button shows progress without redrawing everything each step.
-svc.onChange(() => { if (!drag) render(); else pending = true; });
+// Never rebuild the screen under a field someone is typing in: that drops focus, resets the
+// iPhone keyboard (numbers back to letters) and makes the page jump. Background updates wait
+// until the field is left; taps still update the screen straight away.
+const typing = () => { const a = document.activeElement; return !!a && app.contains(a) && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA'); };
+svc.onChange(() => { if (drag || typing()) pending = true; else render(); });
+app.addEventListener('focusout', () => setTimeout(() => { if (pending && !drag && !typing()) render(); }, 400));
 applySystem(); render();
 window.SLUI = { S, render };
