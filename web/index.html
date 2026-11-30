@@ -8,11 +8,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Studio Lights">
 <meta name="theme-color" content="#07080C">
-<meta name="build" content="30 Nov · 28">
+<meta name="build" content="30 Nov · 29">
 <title>Studio Lights</title>
-<link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="favicon-16.png" sizes="16x16" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
 <link rel="stylesheet" href="studio-lights.css">
 <style>
 /* The design system (studio-lights.css) is used as it is. Below: only what the app adds, from its tokens. */
@@ -52,6 +54,8 @@ button:disabled{opacity:.45;cursor:default}
 .fxgo.stop{background:var(--bad);color:var(--on-bad)}
 .fxgo:disabled{opacity:.4}
 /* A light's live output, small (FX light picks, master chips). */
+/* The logo in the laptop header, in place of the typed name. */
+.hdr h1 .logo{display:block;height:var(--size-control-sm);width:auto}
 .mchip{width:18px;height:18px;border-radius:var(--radius-xs);border:2px solid var(--line-strong);flex:none}
 </style>
 </head>

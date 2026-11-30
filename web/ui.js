@@ -355,7 +355,7 @@ function render() {
   ['nm', 'sn', 'se', 'pw', 'ap'].forEach((id) => { const el = document.getElementById(id); if (el) keep[id] = [el.value, document.activeElement === el]; });
   let h;
   if (isLap) {
-    h = `<header class="hdr"><div class="tt"><h1>Studio Lights</h1><span class="sub">${subLine()}${svc.live ? ' · ' + esc(svc.live) + ' is live' : ''}</span></div>${ctrlSeg()}${tabs('')}<button class="tb glass" data-act="addOpen" style="display:flex;align-items:center;gap:var(--space-8)">${I.plus}Add light</button></header><div class="split">`;
+    h = `<header class="hdr"><div class="tt"><h1><img class="logo" src="logo-on-${S.theme === 'light' || S.theme === 'day' ? 'light' : 'dark'}.svg" alt="Studio Lights"></h1><span class="sub">${subLine()}${svc.live ? ' · ' + esc(svc.live) + ' is live' : ''}</span></div>${ctrlSeg()}${tabs('')}<button class="tb glass" data-act="addOpen" style="display:flex;align-items:center;gap:var(--space-8)">${I.plus}Add light</button></header><div class="split">`;
     if (S.page === 'fx') h += `<div class="col">${vFx()}</div><div class="col">${vList(null)}</div>`;
     else if (S.page === 'hub' || S.page === 'display') h += `<div class="col">${vHub(true)}</div><div class="col">${vDisplay()}</div>`;
     else h += `<div class="col">${vList(inMaster() ? null : S.sel)}</div><div class="col">${LS.length ? (inMaster() ? vMaster(false) : S.page === 'lightset' ? vLightSet() : vLight(false)) : ''}</div>`;
