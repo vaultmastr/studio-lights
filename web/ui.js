@@ -82,7 +82,7 @@ const I = {
 
 /* ---------- pieces ---------- */
 const tog = (act, arg, on, label, big) => `<button class="tog${on ? ' on' : ''}${big ? ' big' : ''}" data-act="${act}" data-arg="${esc(arg)}" role="switch" aria-checked="${on}" aria-label="${esc(label)}"></button>`;
-const COLOR = { ok: '--ok', connecting: '--acc', reconnecting: '--warn', held: '--warn', pick: '--warn', range: '--bad', failed: '--bad', off: '--bad', offline: '--bad' };
+const COLOR = { ok: '--ok', connecting: '--accent', reconnecting: '--warn', held: '--warn', pick: '--warn', range: '--bad', failed: '--bad', off: '--bad', offline: '--bad' };
 function stat(l) {
   const k = l.st.k, ring = ['range', 'held', 'pick', 'failed', 'off', 'offline'].includes(k);
   return `<span class="st" style="color:var(${COLOR[k]})">${k === 'ok' ? '<i class="dot"></i>' : ring ? '<i class="dot" style="background:none;border:2px solid currentColor"></i>' : '<i class="spin"></i>'}${esc(l.st.label)}</span>`;
@@ -92,10 +92,10 @@ function tile(l, sel) {
   const live = l.st.k === 'ok', on = live && l.on, c = rgbOf(l), k = 'b_' + l.id;
   const sub = l.ext ? `${esc(l.model || l.brand)} · via extender` : l.model ? `${esc(l.model)} · ${esc(l.brand)}` : esc(l.brand);
   const top = `<div class="row" style="flex:none;align-items:center;gap:var(--space-10)"><button class="tmain" data-act="open" data-arg="${l.id}" aria-label="Open ${esc(l.name)}"><span class="orb${on ? '' : ' dim'}" style="background:${css(c)}${on ? ';box-shadow:0 0 22px ' + css(c, 0.75) : ''}"></span>`
-    + `<span class="tx"><span class="row" style="align-items:center;gap:var(--space-6)"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${live ? sigBars(l.sig) : stat(l)}</span><b>${esc(l.name)}</b><span class="sub">${sub}</span></span></button>`
-    + (live ? tog('toggle', l.id, on, l.name + ' on or off') : '') + '</div>';
+    + `<span class="tx"><span class="row" style="align-items:center;gap:var(--space-6);height:var(--size-badge)"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${live ? sigBars(l.sig) : stat(l)}</span><b>${esc(l.name)}</b><span class="sub">${sub}</span></span></button>`
+    + (live ? tog('toggle', l.id, on, l.name + ' on or off') : tog('toggle', l.id, false, l.name + ' on or off').replace('<button', '<button disabled')) + '</div>';  // the switch keeps its place, so the name never re-wraps when a light drops out
   const bot = live
-    ? `<div class="row" style="flex:1;min-height:var(--size-control-sm);max-height:var(--size-fader-lg);align-items:stretch;gap:var(--space-10)">${fader(k, 'fill', 'Brightness of ' + esc(l.name))}<div class="pct" style="justify-content:center"><b data-t="${k}"></b><span>${modeText(l)}</span></div></div>`
+    ? `<div class="row" style="flex:none;height:var(--size-control);align-items:stretch;gap:var(--space-10)">${fader(k, 'fill', 'Brightness of ' + esc(l.name))}<div class="pct" style="justify-content:center"><b data-t="${k}"></b><span>${modeText(l)}</span></div></div>`
     : l.st.fix ? `<button class="fix${l.st.quiet ? ' q' : ''}" data-act="fix" data-arg="${l.id}">${esc(l.st.fix)}</button>` : '';
   return `<div class="tile glass${sel ? ' sel' : ''}" style="--tintc:${hexA(l.tag, 0.30)};--tagb:${hexA(l.tag, 0.75)}">${top}${bot}</div>`;
 }
@@ -262,7 +262,7 @@ function vFx() {
   h += '<div class="scroll bleed" style="gap:inherit">';
   h += `<div class="grid fxg">${f.list.map((x) => { const on = x.id === f.id; return `<button class="fxc glass${on ? ' on' : ''}" data-act="fxPick" data-arg="${x.id}" aria-pressed="${on}"><b>${run && f.running_id === x.id ? '<i class="dot" style="color:var(--ok)"></i>' : ''}${esc(x.name)}</b><span>${esc(x.hint)}</span></button>`; }).join('')}</div>`;
   h += `<section class="panel glass fit" style="flex:none"><div class="ph"><h2 class="lbl">Lights</h2><span class="sub">${n} of ${live.length}</span></div>`
-    + (live.length ? `<div class="fxl">${live.map((l) => { const on = f.has(l.key); return `<button class="fxlc${on ? ' on' : ''}" data-act="fxLight" data-arg="${esc(l.key)}" aria-pressed="${on}"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${esc(l.name)}</button>`; }).join('')}</div>` : '<p class="sub">No lights connected right now.</p>') + '</section>';
+    + (LS.length ? `<div class="fxl">${LS.map((l) => { const ok = l.st.k === 'ok', on = ok && f.has(l.key); return `<button class="fxlc${on ? ' on' : ''}" data-act="fxLight" data-arg="${esc(l.key)}" aria-pressed="${on}"${ok ? '' : ' disabled'}><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${esc(l.name)}</button>`; }).join('')}</div>` : '<p class="sub">No lights yet.</p>') + '</section>';
   h += '<section class="panel glass fit" style="flex:none">'
     + `<div class="ph"><h2 class="lbl">Speed</h2><span class="num" data-t="fxs"></span></div><div class="row fr">${fader('fxs', 'fill', 'Effect speed')}</div>`
     + `<div class="ph"><h2 class="lbl">Brightness</h2><span class="num" data-t="fxb"></span></div><div class="row fr">${fader('fxb', 'fill', 'Effect brightness')}</div>`;

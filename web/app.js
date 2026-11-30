@@ -453,6 +453,8 @@ function noBleReason() {
 }
 
 // ---------- Wi-Fi hub (ESP32 hub or RC60B node) ----------
+// What a finger is setting wins over what the hub last reported, until 1.5 s after the last move.
+const userHolds = (l) => performance.now() - (l.touched || -1e9) < 1500;
 const hubs = new Map(); // addr -> Hub
 class Hub {
   constructor(addr) {
@@ -532,7 +534,7 @@ class Hub {
       if (this.looking && seen.size > this.looking.before) this.looking.found = seen.size - this.looking.before;
       this.known = seen; changed();
     }
-    if (m.t === 'state') { const l = lights.get(`hub:${this.addr}:${m.id}`); if (l && !l.dragging) { Object.assign(l.state, m.state); render(l); } }
+    if (m.t === 'state') { const l = lights.get(`hub:${this.addr}:${m.id}`); if (l && !userHolds(l)) { Object.assign(l.state, m.state); render(l); } }
     if (m.t === 'error') notice(`${this.name}: ${m.msg}`);
   }
   upsert(r) {
@@ -543,7 +545,7 @@ class Hub {
     l.rssi = r.connected ? r.rssi || 0 : 0;
     l.ext = r.connected && r.via ? r.via : ''; // driven by a range extender
     l.hubMeta = { ...(r.role != null ? { role: r.role } : {}), ...(r.tag ? { tag: r.tag } : {}) }; l.model = r.kind === 'smallrig' ? 'RC 60C' : '';
-    if (!l.dragging) Object.assign(l.state, r.state || {});
+    if (!userHolds(l)) Object.assign(l.state, r.state || {});
     l.status = r.connected ? 'ok' : 'wait'; l.error = r.connected ? '' : (r.error || 'Hub is connecting…');
     l.progress = r.progress ?? null; l.retrying = !r.connected && /Not reachable/.test(r.error || '');
     render(l); return l;
@@ -954,6 +956,7 @@ const svc = {
   count() { const v = visible(); return { ok: v.filter((l) => statusOf(l).k === 'ok').length, all: v.length }; },
   set(id, patch) {
     const l = get(id); if (!l || !controllable(l)) return;
+    l.touched = performance.now();  // the hub's own updates wait while someone is moving this light
     fxRelease(id);
     if ('bri' in patch) delete l.trim;
     l.set(UI2(patch)); setLive(null);
