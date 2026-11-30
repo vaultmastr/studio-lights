@@ -11,7 +11,7 @@ const store = {
 
 /* ---------- screen state (what's on screen; light state lives in svc) ---------- */
 const S = {
-  page: 'lights', sel: null, sheet: false, theme: store.get('sl.theme', 'dark'), follow: store.get('sl.follow', false),
+  page: /[?&]setup\b/.test(location.search) ? 'hub' : 'lights', /* opened from the hub's hotspot sign-in: straight to Wi-Fi setup */ sel: null, sheet: false, theme: store.get('sl.theme', 'dark'), follow: store.get('sl.follow', false),
   naming: false, edit: null, confirm: false, nameSaved: false, flash: false, pick: null, passEdit: false,
 };
 const TAGS = [['#FF5A5F', 'Red'], ['#FF9F1C', 'Orange'], ['#FFE14D', 'Yellow'], ['#3DDC84', 'Green'], ['#2EC4B6', 'Teal'], ['#4D9BFF', 'Blue'], ['#B07CFF', 'Purple'], ['#FF7AC6', 'Pink']];

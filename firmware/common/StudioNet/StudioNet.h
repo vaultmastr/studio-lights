@@ -146,7 +146,12 @@ inline void phoneKnocking(uint32_t ms = 4000) {
   quietEnd = ((int32_t)(e - cap) > 0 ? cap : e) | 1;
 }
 inline bool hotspotBusy() { return quietEnd && (int32_t)(millis() - quietEnd) < 0; }
-inline uint32_t lastJoinTry = 0, joinBackoff = 60000;
+// The van Wi-Fi is often still booting when the hub powers up with it, and can drop at any time.
+// So the hub keeps looking for a saved network forever: every 10 s with nobody on its hotspot,
+// every 30 s while a phone is on it (each look makes the radio hop channels for ~2 s).
+inline uint32_t lastJoinTry = 0, joinBackoff = 10000;
+inline volatile uint32_t apJoinUntil = 0;  // a phone is mid-way through joining the hotspot: don't hop channels now
+inline uint32_t lookEvery() { return WiFi.softAPgetStationNum() ? 30000 : 10000; }
 inline bool staJoining = false;
 // The hub's own hotspot (StudioLights) must never be disturbed. Every background Wi-Fi scan
 // or failed join makes the radio hop channels, and an iPhone staJoining at that moment reports
@@ -157,14 +162,14 @@ inline void startJoin(const Net &n) { lastJoinTry = millis(); staJoining = true;
 inline void keepJoined() {
   if (!hubMode) return;
   bool on = WiFi.status() == WL_CONNECTED;
-  if (staJoining && on) { staJoining = false; joinBackoff = 60000; Serial.printf("On Wi-Fi '%s' at %s\n", joinedSsid.c_str(), WiFi.localIP().toString().c_str()); }
+  if (staJoining && on) { staJoining = false; joinBackoff = lookEvery(); Serial.printf("On Wi-Fi '%s' at %s\n", joinedSsid.c_str(), WiFi.localIP().toString().c_str()); }
   if (staJoining && !on && millis() - lastJoinTry > 12000) {
-    stopJoining(); joinBackoff = min<uint32_t>(joinBackoff * 2, 300000);
+    stopJoining(); joinBackoff = lookEvery();
     Serial.printf("Couldn't join '%s'. Hotspot stays on; next try in %us\n", joinedSsid.c_str(), (unsigned)(joinBackoff / 1000));
   }
   // Only hold off while a phone is in the middle of joining the hotspot. A phone already on it
   // must not stop the hub getting back onto the van Wi-Fi (e.g. after an update or power cut).
-  bool phoneOnHotspot = hotspotBusy();
+  bool phoneOnHotspot = apJoinUntil && (int32_t)(millis() - apJoinUntil) < 0;
   int sc = WiFi.scanComplete();
   if (sc >= 0) {
     if (appScan) buildScanJson(sc);
@@ -173,11 +178,11 @@ inline void keepJoined() {
     return;
   }
   if (sc == WIFI_SCAN_RUNNING || nets.empty() || on || staJoining || phoneOnHotspot) return;
-  if (millis() - lastJoinTry > joinBackoff) { lastJoinTry = millis(); WiFi.scanNetworks(true); }
+  if (millis() - lastJoinTry > max<uint32_t>(joinBackoff, lookEvery())) { lastJoinTry = millis(); WiFi.scanNetworks(true); }
 }
 // Join one saved network now (just added in the app).
 inline void joinNow(const String &ssid) {
-  for (auto &n : nets) if (n.ssid == ssid) { WiFi.disconnect(false); delay(50); joinBackoff = 60000; startJoin(n); return; }
+  for (auto &n : nets) if (n.ssid == ssid) { WiFi.disconnect(false); delay(50); joinBackoff = 10000; startJoin(n); return; }
 }
 inline void reconnectNow() { lastJoinTry = 0; joinBackoff = 0; stopJoining(); }
 
@@ -253,7 +258,7 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
       wifi_sta_list_t l; if (esp_wifi_ap_get_sta_list(&l) == ESP_OK) for (int i = 0; i < l.num; i++) if (!memcmp(l.sta[i].mac, info.wifi_ap_probereqrecved.mac, 6)) return;
       phoneKnocking(3000);
     }, ARDUINO_EVENT_WIFI_AP_PROBEREQRECVED);
-    WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t) { phoneKnocking(8000); }, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
+    WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t) { phoneKnocking(8000); apJoinUntil = (millis() + 8000) | 1; }, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
     Serial.printf("Hotspot '%s' (password %s): http://192.168.4.1/\n", FIELD_SSID, apPass().length() ? apPass().c_str() : "none");
     hubMode = true;
     WiFi.setAutoReconnect(false);  // never let the radio retry on its own: it knocks phones off the hotspot
@@ -321,13 +326,14 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
     ESP.restart();
   });
   if (alwaysAp) {
-    // Phones check for a captive portal when staJoining. Answer like the real internet does, so iOS and
-    // Android don't pop up the mini browser or drop the network for having "no internet".
+    // Phones check for a captive portal when joining. While the hub is on the van Wi-Fi, answer like the
+    // real internet so nothing pops up. While it isn't, the only reason to join its hotspot is to set
+    // Wi-Fi up, so the phone's sign-in sheet opens the app straight on the Hub screen.
     static const char *APPLE_OK = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>";
     for (const char *p : {"/hotspot-detect.html", "/library/test/success.html", "/success.html"})
-      server.on(p, HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/html", APPLE_OK); });
+      server.on(p, HTTP_GET, [](AsyncWebServerRequest *r) { if (WiFi.status() != WL_CONNECTED) return r->redirect("http://192.168.4.1/?setup"); r->send(200, "text/html", APPLE_OK); });
     for (const char *p : {"/generate_204", "/gen_204"})
-      server.on(p, HTTP_GET, [](AsyncWebServerRequest *r) { r->send(204); });
+      server.on(p, HTTP_GET, [](AsyncWebServerRequest *r) { if (WiFi.status() != WL_CONNECTED) return r->redirect("http://192.168.4.1/?setup"); r->send(204); });
     server.on("/connecttest.txt", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", "Microsoft Connect Test"); });
     server.on("/ncsi.txt", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", "Microsoft NCSI"); });
   }
@@ -336,7 +342,7 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
   server.serveStatic("/", LittleFS, "/").setDefaultFile("index.html").setCacheControl("no-cache");
   server.onNotFound([](AsyncWebServerRequest *r) {
     if (r->method() == HTTP_OPTIONS) return r->send(204);
-    if (hubMode) return r->send(200, "text/html", "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>");
+    if (hubMode) return r->redirect("http://192.168.4.1/?setup");  // any other address typed on the hotspot opens the app
     if (apMode) return r->redirect("http://192.168.4.1/");  // node setup hotspot: any URL opens setup
     r->send(404, "text/plain", "Not found");
   });
