@@ -226,6 +226,26 @@ inline void pickRole() {
   if (extMode) { prefs.putString("role", "ext"); Serial.println("Another hub is here: this board is its range extender."); }
 }
 
+// The app's files live in the hub's file space. If they are ever missing (an update cut off by a
+// power loss), the hub still serves this page, built into the firmware, so Wi-Fi can always be set
+// up. Once the hub is online it downloads the app files again by itself.
+inline bool appOk = true;
+inline void checkApp() { appOk = LittleFS.exists("/index.html.gz") || LittleFS.exists("/index.html"); }
+inline String esc(String v) { v.replace("&", "&amp;"); v.replace("<", "&lt;"); v.replace("\"", "&quot;"); return v; }
+inline String rescuePage() {
+  String saved; for (auto &n : nets) saved += "<option value=\"" + esc(n.ssid) + "\">";
+  String first = nets.empty() ? String("") : nets[0].ssid;
+  bool on = WiFi.status() == WL_CONNECTED;
+  String s = F("<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Studio Lights hub</title>"
+    "<style>body{font:17px system-ui;background:#07080C;color:#eee;max-width:440px;margin:0 auto;padding:24px 16px}"
+    "input,button{font:inherit;width:100%;padding:12px;margin:6px 0 16px;border-radius:12px;border:1px solid #333;background:#16171c;color:#eee;box-sizing:border-box}"
+    "button{background:#FFB547;color:#1a1205;font-weight:700;border:0}p{color:#aaa;line-height:1.4}</style></head><body><h2>Studio Lights hub</h2>");
+  if (on) s += "<p>The hub is on <b>" + esc(WiFi.SSID()) + "</b> and is downloading the app again. This takes about a minute. Then reopen <b>studiolights.local</b>.</p>";
+  else s += F("<p>The app needs fetching again from the internet. Put the hub on your van Wi-Fi and it does the rest by itself.</p>");
+  s += "<form method=post action=/setup><label>Van Wi-Fi name<input name=ssid list=saved value=\"" + esc(first) + "\" required></label><datalist id=saved>" + saved + "</datalist>"
+       "<label>Password<input name=pass type=password placeholder=\"" + String(nets.empty() ? "" : "leave blank to keep the saved one") + "\"></label><button>Join this Wi-Fi</button></form></body></html>";
+  return s;
+}
 inline void begin(const char *defaultHost, bool alwaysAp) {
   prefs.begin("studionet", false);
   hostName = prefs.getString("host", defaultHost);
@@ -301,6 +321,8 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
   if (MDNS.begin(hostName.c_str())) MDNS.addService("http", "tcp", 80);
 
   if (!LittleFS.begin(true)) Serial.println("LittleFS mount failed (did you run 'pio run -t uploadfs'?)");
+  checkApp();
+  if (!appOk) Serial.println("App files missing: serving the built-in Wi-Fi page until they are downloaded again.");
 
   DefaultHeaders::Instance().addHeader("Access-Control-Allow-Origin", "*");
   DefaultHeaders::Instance().addHeader("Access-Control-Allow-Private-Network", "true");
@@ -338,10 +360,12 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
     server.on("/ncsi.txt", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", "Microsoft NCSI"); });
   }
   server.addHandler(&ws);
+  server.on("/", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/html", rescuePage()); }).setFilter([](AsyncWebServerRequest *) { return !appOk; });
   // no-cache: the phone checks for a newer app every time instead of showing an old copy after an update.
   server.serveStatic("/", LittleFS, "/").setDefaultFile("index.html").setCacheControl("no-cache");
   server.onNotFound([](AsyncWebServerRequest *r) {
     if (r->method() == HTTP_OPTIONS) return r->send(204);
+    if (hubMode && !appOk) return r->send(200, "text/html", rescuePage());
     if (hubMode) return r->redirect("http://192.168.4.1/?setup");  // any other address typed on the hotspot opens the app
     if (apMode) return r->redirect("http://192.168.4.1/");  // node setup hotspot: any URL opens setup
     r->send(404, "text/plain", "Not found");

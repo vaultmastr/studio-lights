@@ -934,6 +934,8 @@ static void autoUpdate() {
     pendingVer = (v.length() && v != FW_VERSION) ? v : "";
     hlog("Update check: running %s, latest %s\n", FW_VERSION, v.length() ? v.c_str() : "(couldn't check)");
   }
+  // App files missing: fetch them now, no waiting for a newer build or a quiet spell.
+  if (!studionet::appOk) { static uint32_t lastFix = 0; if (now > 15000 && (!lastFix || now - lastFix > 120000)) { lastFix = now; hlog("App files missing: downloading them again\n"); runUpdate(); } return; }
   if (!pendingVer.length() || now - lastUserCmd < 5UL * 60 * 1000) return;
   for (auto *l : lights) if (l->kind == Kind::SmallRig && (l->unprovisioned || !l->configured) && l->tries < 6 && !l->forgotten) return;  // pairing
   hlog("Installing update %s by itself\n", pendingVer.c_str());
@@ -958,11 +960,13 @@ static void runUpdate() {
   });
   LittleFS.end();  // the app files are being replaced
   t_httpUpdate_return r = httpUpdate.updateSpiffs(client, String(OTA_BASE) + "littlefs.bin");
-  if (r == HTTP_UPDATE_FAILED) { wsMsg("update", "Update failed (app files): " + httpUpdate.getLastErrorString(), true); return; }
+  if (r == HTTP_UPDATE_FAILED) { LittleFS.begin(true); studionet::checkApp(); wsMsg("update", "Update failed (app files): " + httpUpdate.getLastErrorString(), true); return; }
+  LittleFS.begin(true); studionet::checkApp();
   wsMsg("update", "App updated. Now the hub itself…");
   phaseBase = 30; phaseSpan = 70;
   r = httpUpdate.update(client, String(OTA_BASE) + "firmware.bin");
   if (r == HTTP_UPDATE_OK) { wsMsg("update", "Done. The hub is restarting. Reopen the app in 20 seconds.", true); waitMs(800); ESP.restart(); }
+  if (!studionet::appOk) { wsMsg("update", "Restarting.", true); waitMs(500); ESP.restart(); }
   wsMsg("update", r == HTTP_UPDATE_NO_UPDATES ? "Already up to date." : "Update failed: " + httpUpdate.getLastErrorString(), true);
 }
 
