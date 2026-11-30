@@ -943,6 +943,12 @@ static void autoUpdate() {
 }
 static void runUpdate() {
   if (WiFi.status() != WL_CONNECTED) { wsMsg("update", "The hub isn't on a Wi-Fi with internet. Add your van Wi-Fi first (Hub settings > Van Wi-Fi).", true); return; }
+  // Already on the newest build: say so instead of flashing the same thing again.
+  if (studionet::appOk) {
+    String v = latestVersion();
+    if (v.length() && v == FW_VERSION) { hlog("Update: already on %s\n", FW_VERSION); wsMsg("update", "Already up to date (" + v + ").", true); return; }
+  }
+  hlog("Update: installing (heap %u, largest block %u)\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   wsMsg("update", "Updating. Lights pause for about a minute, then come back by themselves.");
   NimBLEDevice::getScan()->stop();
   for (auto *l : lights) l->live = false;
@@ -960,14 +966,15 @@ static void runUpdate() {
   });
   LittleFS.end();  // the app files are being replaced
   t_httpUpdate_return r = httpUpdate.updateSpiffs(client, String(OTA_BASE) + "littlefs.bin");
-  if (r == HTTP_UPDATE_FAILED) { LittleFS.begin(true); studionet::checkApp(); wsMsg("update", "Update failed (app files): " + httpUpdate.getLastErrorString(), true); return; }
+  if (r == HTTP_UPDATE_FAILED) { LittleFS.begin(true); studionet::checkApp(); hlog("Update failed (app files): %s\n", httpUpdate.getLastErrorString().c_str()); wsMsg("update", "Update failed (app files): " + httpUpdate.getLastErrorString() + ". The hub tries again by itself.", true); return; }
   LittleFS.begin(true); studionet::checkApp();
   wsMsg("update", "App updated. Now the hub itself…");
   phaseBase = 30; phaseSpan = 70;
   r = httpUpdate.update(client, String(OTA_BASE) + "firmware.bin");
   if (r == HTTP_UPDATE_OK) { wsMsg("update", "Done. The hub is restarting. Reopen the app in 20 seconds.", true); waitMs(800); ESP.restart(); }
   if (!studionet::appOk) { wsMsg("update", "Restarting.", true); waitMs(500); ESP.restart(); }
-  wsMsg("update", r == HTTP_UPDATE_NO_UPDATES ? "Already up to date." : "Update failed: " + httpUpdate.getLastErrorString(), true);
+  hlog("Update failed (hub): %s\n", httpUpdate.getLastErrorString().c_str());
+  wsMsg("update", r == HTTP_UPDATE_NO_UPDATES ? "Already up to date." : "Update failed: " + httpUpdate.getLastErrorString() + ". The hub tries again by itself.", true);
 }
 
 
