@@ -35,8 +35,9 @@ jobs:
           # The hub's filesystem is small: ship the app without the big icons, gzipped.
           mkdir -p /tmp/hubdata && cp -r web/. /tmp/hubdata/
           rm -rf /tmp/hubdata/firmware
-          # Icons on the hub: apple-touch-icon, icon-192, favicon.svg, logos and the manifest only (the 512s and small PNG favicons stay on Pages).
-          rm -f /tmp/hubdata/icon-512.png /tmp/hubdata/icon-maskable-512.png /tmp/hubdata/favicon-32.png /tmp/hubdata/favicon-16.png /tmp/hubdata/install.html
+          # Icons on the hub (192 KB filesystem): apple-touch-icon, favicon.svg and the manifest only.
+          # icon-192/512, the maskable icon, the PNG favicons and the logo SVGs are Pages only; the hub's laptop header shows the typed name.
+          rm -f /tmp/hubdata/icon-192.png /tmp/hubdata/icon-512.png /tmp/hubdata/icon-maskable-512.png /tmp/hubdata/favicon-32.png /tmp/hubdata/favicon-16.png /tmp/hubdata/logo-on-*.svg /tmp/hubdata/install.html
           du -b --apparent-size /tmp/hubdata | tail -1
           for f in /tmp/hubdata/*.js /tmp/hubdata/*.css /tmp/hubdata/*.html /tmp/hubdata/*.svg /tmp/hubdata/*.webmanifest; do gzip -9 "$f"; done
           du -sh /tmp/hubdata
