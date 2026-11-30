@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Studio Lights">
 <meta name="theme-color" content="#07080C">
-<meta name="build" content="30 Nov · 30">
+<meta name="build" content="30 Nov · 31">
 <title>Studio Lights</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
@@ -56,6 +56,9 @@ button:disabled{opacity:.45;cursor:default}
 /* A light's live output, small (FX light picks, master chips). */
 /* The logo in the laptop header, in place of the typed name. */
 .hdr h1 .logo{display:block;height:var(--size-control-sm);width:auto}
+/* Scrolling: a list's bounce stays inside the list, and a fader in a list lets up/down swipes scroll it. */
+.scroll{overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch}
+.scroll .fader{touch-action:pan-y}
 .mchip{width:18px;height:18px;border-radius:var(--radius-xs);border:2px solid var(--line-strong);flex:none}
 </style>
 </head>

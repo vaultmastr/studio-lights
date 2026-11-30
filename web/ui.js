@@ -467,11 +467,29 @@ function setFrom(e) {
   if (v !== k.get()) k.set(v);
   sync();
 }
-app.addEventListener('pointerdown', (e) => { const f = e.target.closest('.fader'); if (!f) return; drag = { el: f, key: f.dataset.f }; try { f.setPointerCapture(e.pointerId); } catch {} setFrom(e); e.preventDefault(); });
-app.addEventListener('pointermove', (e) => { if (drag) setFrom(e); });
+// A fader inside a list that scrolls lets an up/down swipe scroll the list (CSS touch-action:pan-y).
+// It only takes the finger once the finger moves sideways; a plain tap still sets it.
+let arm = null;
+function grab(f, e) { drag = { el: f, key: f.dataset.f }; try { f.setPointerCapture(e.pointerId); } catch {} setFrom(e); }
+app.addEventListener('pointerdown', (e) => {
+  const f = e.target.closest('.fader'); if (!f) return;
+  if (e.pointerType !== 'mouse' && f.closest('.scroll')) { arm = { el: f, x: e.clientX, y: e.clientY, id: e.pointerId }; return; }
+  grab(f, e); e.preventDefault();
+});
+app.addEventListener('pointermove', (e) => {
+  if (arm && e.pointerId === arm.id) {
+    const dx = Math.abs(e.clientX - arm.x), dy = Math.abs(e.clientY - arm.y);
+    if (dx > 6 && dx > dy) { const f = arm.el; arm = null; grab(f, e); } else if (dy > 6) arm = null;
+    return;
+  }
+  if (drag) setFrom(e);
+});
 function end() { if (!drag) return; drag = null; pending = false; render(); }
-app.addEventListener('pointerup', end); app.addEventListener('pointercancel', end);
-window.addEventListener('resize', render);
+app.addEventListener('pointerup', (e) => { if (arm && e.pointerId === arm.id) { const f = arm.el; arm = null; if (f.isConnected) grab(f, e); } end(); });
+app.addEventListener('pointercancel', () => { arm = null; end(); });
+// Safari and Bluefy resize the page as their bars slide in and out mid-scroll: only a width change needs a redraw.
+let lastW = window.innerWidth;
+window.addEventListener('resize', () => { if (window.innerWidth === lastW) return; lastW = window.innerWidth; render(); });
 
 // The hub's Update button shows progress without redrawing everything each step.
 // Never rebuild the screen under a field someone is typing in: that drops focus, resets the
