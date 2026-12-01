@@ -761,6 +761,8 @@ function setMaster(v) {
 // On an iPhone these are two different pages: the hub's own page (Safari, no Bluetooth) and the
 // GitHub page in Bluefy. So switching moves you to the other one, carrying lights and scenes.
 let ctrl = store.get('sl.ctrl', null) || (servedByHub || (!navigator.bluetooth && hubs.size) ? 'hub' : 'direct');
+// The GitHub page (https) can never reach the hub, so an old 'hub' choice there means Direct.
+if (ctrl === 'hub' && location.protocol === 'https:') ctrl = 'direct';
 let switchHelp = null; // why switching needs a step, shown as a banner
 function visible() {
   const all = [...lights.values()];
@@ -790,8 +792,8 @@ function setupOf(h) {
   return out;
 }
 function importSetup(b) {
-  let added = 0, changed = 0;
-  if (b.mesh && mesh().adoptHub(b.mesh)) changed++;
+  let added = 0, upd = 0;
+  if (b.mesh && mesh().adoptHub(b.mesh)) upd++;
   const used = new Set();
   for (const r of b.lights || []) {
     // The hub knows each light's MAC from Bluetooth; a phone never sees it, and newer Neewers need it.
@@ -799,7 +801,7 @@ function importSetup(b) {
     const sr = r.kind === 'smallrig', bag = sr ? srSaved : bleSaved, pre = sr ? 'sr:' : 'ble:';
     const prevMeta = JSON.stringify(metaStore[r.id] || {});
     metaStore[r.id] = { ...(metaStore[r.id] || {}), ...(r.role != null ? { role: r.role } : {}), ...(r.tag ? { tag: r.tag } : {}) };
-    if (JSON.stringify(metaStore[r.id]) !== prevMeta) changed++;
+    if (JSON.stringify(metaStore[r.id]) !== prevMeta) upd++;
     // Already here? Same hub id first, then the same Bluetooth name (or the one SmallRig).
     let dev = Object.keys(bag).find((k) => bag[k]?.hubId === r.id)
       || Object.keys(bag).find((k) => !bag[k]?.hubId && !used.has(k) && (sr || (r.ble && bag[k]?.bleName === r.ble)));
@@ -808,16 +810,16 @@ function importSetup(b) {
     bag[dev] = { ...old, name: r.name, bleName: r.ble || old.bleName || '', hubId: r.id, ...(r.cfg ? { cfg: r.cfg } : {}), state: old.state || r.state };
     const live = lights.get(pre + dev);
     if (live) {
-      if (live.name !== r.name || live.hubKey !== r.id) changed++;
+      if (live.name !== r.name || live.hubKey !== r.id) upd++;
       live.name = r.name; live.hubKey = r.id; live.saved = bag[dev];
       if (r.cfg && live instanceof BleNeewerLight) { live.cfg = r.cfg; live.applyCaps(); }
       render(live);
     } else if (isNew) { placeholder(dev, bag[dev], sr ? 'sr' : 'ble'); added++; }
   }
   store.set('sl.meta', metaStore); store.set('sl.ble', bleSaved); store.set('sl.sr', srSaved);
-  if (Array.isArray(b.scenes) && JSON.stringify(b.scenes) !== JSON.stringify(scenes)) { scenes = b.scenes; store.set('sl.scenes', scenes); changed++; }
+  if (Array.isArray(b.scenes) && JSON.stringify(b.scenes) !== JSON.stringify(scenes)) { scenes = b.scenes; store.set('sl.scenes', scenes); upd++; }
   changed();
-  return { added, changed };
+  return { added, changed: upd };
 }
 async function copyText(text) {
   try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch {}
@@ -826,15 +828,20 @@ async function copyText(text) {
   let ok = false; try { ok = document.execCommand('copy'); } catch {}
   ta.remove(); return ok;
 }
+// The hub's page open in Bluefy (it has Bluetooth): the GitHub app is in the same browser, so go
+// straight there with the setup in the link. No copy and paste, and the backup is always current.
+const sameBrowserBackup = () => servedByHub && (!!navigator.bluetooth || /bluefy/i.test(navigator.userAgent));
 async function copySetup(h) {
   if (!h.exp) { h.send({ t: 'export' }); await sleep(800); }
   if (!h.exp) return notice('The hub needs the latest update for this. Tap Update hub first.', true);
   const link = APP_URL + '#setup=' + b64u(JSON.stringify(setupOf(h)));
+  if (sameBrowserBackup()) { location.href = link; return; }
   if (await copyText(link)) notice('Copied. Open Bluefy, tap its address bar, paste and go. Your lights, names, colours, scenes and the SmallRig pairing appear there. The link holds your SmallRig keys, so keep it to yourself.', true);
   else notice('Copy didn’t work here. Long-press this link, copy it, and paste it into Bluefy: ' + link, true);
 }
-// Bluefy, on the same Wi-Fi as the hub: try to read the hub directly. Browsers usually block this
-// from an https page; when they do, nothing happens and the copied link does the job instead.
+// Bluefy, on the same Wi-Fi as the hub: try to read the hub directly. iPhone (and Chrome) block an
+// https page from opening ws:// to the hub, so in practice this does nothing; the hub's page hands
+// its setup over instead (Direct button or Back up, see copySetup).
 function trySilentSync() {
   if (location.protocol !== 'https:' || !navigator.bluetooth) return;
   for (const addr of ['studiolights.local', '192.168.4.1']) {
@@ -1028,10 +1035,16 @@ const svc = {
   setCtrl(m) {
     if (demo) { ctrl = m; return changed(); }
     if (m === ctrl && !switchHelp) return;
+    // On the hub's page in Bluefy, Direct means the GitHub app: go there carrying the hub's lights,
+    // names, scenes and SmallRig keys, so the backup is refreshed every time.
+    if (m === 'direct' && sameBrowserBackup() && theHub()?.ok) { copySetup(theHub()); return; }
     if (m === 'direct' && !navigator.bluetooth) {
       switchHelp = { text: 'Direct runs in Bluefy (Safari has no Bluetooth). Copy your setup, then paste it into Bluefy’s address bar.', btn: 'Copy setup', run: () => { const h = theHub(); if (h) copySetup(h); switchHelp = null; changed(); } };
       return changed();
     }
+    // An https page can't talk to the hub (the browser blocks ws:// from https), so Hub mode is
+    // the hub's own page: open it in this browser. Lights stay paired on both sides.
+    if (m === 'hub' && location.protocol === 'https:') { location.href = 'http://studiolights.local/'; return; }
     if (m === 'hub' && !servedByHub) {
       if (!hubs.size) addHub('studiolights.local');
       ctrl = 'hub'; store.set('sl.ctrl', ctrl);
@@ -1069,7 +1082,7 @@ const svc = {
       rssi: i.rssi || 0, version: i.version, nets: i.nets || [], found: h.wifiList ? h.wifiList.map((n) => n.ssid) : null, foundInfo: h.wifiList || [],
       scanning: !!h.scanning, joining: i.joining || h.moving || null, joinFailed: i.joinFailed || null, upd: h.upd ?? null, updMsg: h.updMsg || '',
       look: h.looking ? (h.looking.done ? (h.looking.found ? `Found ${h.looking.found} new light${h.looking.found > 1 ? 's' : ''}` : 'No new lights') : 'busy') : null,
-      appass: i.appass, rtt: h.rtt, canCopy: !!h.exp, exts: i.exts || [],
+      appass: i.appass, rtt: h.rtt, canCopy: !!h.exp, sameBrowser: sameBrowserBackup(), exts: i.exts || [],
     };
   },
   findNets() {
