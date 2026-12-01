@@ -240,7 +240,8 @@ function vHub(noSeg) {
     + (S.passEdit
       ? `<div class="row" style="flex:none"><input class="field" id="ap" maxlength="63" value="${esc(hb.appass || '')}" placeholder="Blank = no password" autocapitalize="none" autocomplete="off" spellcheck="false" style="flex:1"><button class="pri" data-act="apSave">Save</button></div>`
       : `<button class="net" data-act="apEdit"><span>StudioLights</span><b style="font-size:15px;color:var(--text-muted)">${hb.appass === '' ? 'no password' : esc(hb.appass || 'abcd1234')}</b>${I.lock}</button>`)
-    + (svc.ble ? '' : `<button class="net" data-act="copySetup"${hb.canCopy ? '' : ' disabled'}><span>Use in Bluefy</span><b style="font-size:15px;color:var(--text-muted)">Copy setup</b></button>`);
+    + (hb.sameBrowser ? `<button class="net" data-act="copySetup"${hb.canCopy ? '' : ' disabled'}><span>Back up to GitHub app</span><b style="font-size:15px;color:var(--text-muted)">Update and open</b></button>`
+      : svc.ble ? '' : `<button class="net" data-act="copySetup"${hb.canCopy ? '' : ' disabled'}><span>Use in Bluefy</span><b style="font-size:15px;color:var(--text-muted)">Copy setup</b></button>`);
   return h + `</div><button class="sec" data-act="findNets"${hb.ok ? '' : ' disabled'}>${hb.scanning ? 'Scanning…' : 'Find Wi‑Fi networks'}</button></section></div>`;
 }
 function sheet() {
