@@ -67,6 +67,8 @@ struct Light {
   bool dirty = false, powerDirty = true, forgotten = false;
   volatile bool live = false, writing = false;  // live: ready for the writer task; writing: it is mid-write
   int8_t rssi = 0;
+  int8_t bat = -1;  // battery %, from the standard Battery Service when the light has one; -1 = not reported
+  NimBLERemoteCharacteristic *batCh = nullptr;
   uint32_t lastTry = 0, lostAt = 0, tries = 0;
   String err;
   float progress = -1;
@@ -203,6 +205,7 @@ static String lightsJson() {
     if (l->role.length()) o["role"] = l->role;
     if (l->tag.length()) o["tag"] = l->tag;
     if (l->ctl && l->rssi) o["rssi"] = l->rssi;
+    if (l->bat >= 0) o["bat"] = l->bat;
     else if (viaExt && l->viaRssi) o["rssi"] = l->viaRssi;
     if (!viaExt && l->err.length()) o["error"] = l->err;
     if (!viaExt && l->progress >= 0) o["progress"] = l->progress;
@@ -800,6 +803,26 @@ static bool bleConnect(Light *l) {
   return l->client->connect(NimBLEAddress(std::string(l->addr.c_str()), l->addrType), true);
 }
 
+// Battery: the standard Bluetooth Battery Service (0x180F / level 0x2A19), if the light has it.
+// Neewer and SmallRig don't document one; the services each light offers go to /log so we can see.
+static const NimBLEUUID UUID_BATSVC((uint16_t)0x180F), UUID_BATLVL((uint16_t)0x2A19);
+static void readBattery(Light *l) {
+  if (!l->batCh || !l->batCh->canRead()) return;
+  std::string v = l->batCh->readValue();
+  if (v.empty()) return;
+  int8_t b = (int8_t)std::min<int>((uint8_t)v[0], 100);
+  if (b != l->bat) { l->bat = b; listDirty = true; }
+}
+static void findBattery(Light *l) {
+  if (!l->client || !l->client->isConnected()) return;
+  String list;
+  if (auto *all = l->client->getServices(false)) for (auto *x : *all) { list += x->getUUID().toString().c_str(); list += ' '; }
+  NimBLERemoteService *bs = l->client->getService(UUID_BATSVC);
+  l->batCh = bs ? bs->getCharacteristic(UUID_BATLVL) : nullptr;
+  hlog("%s services: %s| battery level: %s\n", l->name.c_str(), list.c_str(), l->batCh ? "yes" : "not offered");
+  readBattery(l);
+}
+
 static void connectNeewer(Light *l) {
   if (!bleConnect(l)) { if (!l->client) return; l->err = "Not reachable (off, out of range, or held by a phone app)"; return; }
   NimBLERemoteService *svc = l->client->getService(NEEWER_SVC);
@@ -1232,7 +1255,7 @@ void loop() {
     { Lock lk; if (i >= lights.size()) break; l = lights[i]; }
     if (l->forgotten) continue;
     if (l->ctl && l->client && !l->client->isConnected()) {
-      Lock lk; l->ctl = nullptr; l->live = false; l->rssi = 0; l->err = "Reconnecting…"; l->lostAt = millis(); l->tries = 0; listDirty = true;
+      Lock lk; l->ctl = nullptr; l->batCh = nullptr; l->live = false; l->rssi = 0; l->err = "Reconnecting…"; l->lostAt = millis(); l->tries = 0; listDirty = true;
       hlog("Lost %s\n", l->name.c_str());
     }
     // Held by a range extender: it drives the light, this hub passes changes on.
@@ -1246,7 +1269,7 @@ void loop() {
       hlog("Connecting %s…\n", l->name.c_str());
       if (l->kind == Kind::SmallRig) connectSmallRig(l); else connectNeewer(l);
       listDirty = true;
-      if (l->ctl) { l->tries = 0; hlog("Connected %s\n", l->name.c_str()); if (isExt) extReport(true); }
+      if (l->ctl) { l->tries = 0; hlog("Connected %s\n", l->name.c_str()); findBattery(l); if (isExt) extReport(true); }
       l->lastTry = millis();
       listDirty = true;
       break;  // one blocking connect per loop pass, keeps the web side responsive
@@ -1261,6 +1284,12 @@ void loop() {
       int r = l->client->getRssi();
       if (r < 0 && abs(r - l->rssi) >= 4) { l->rssi = (int8_t)r; listDirty = true; }
     }
+  }
+  // Battery level, once a minute, for lights that report it.
+  static uint32_t lastBat = 0;
+  if (millis() - lastBat > 60000) {
+    lastBat = millis();
+    for (auto *l : lights) if (l->live && l->batCh && l->client && l->client->isConnected()) readBattery(l);
   }
   // A light that's been away a while may have come back at a new address: look around now and then.
   if (anyLost && !scanning && !studionet::hotspotBusy() && millis() - lastScan > 90000) startScan();
