@@ -4,6 +4,8 @@
 //   Hub:    WebSocket to the ESP32 hub, which holds the Bluetooth links.
 //   Demo:   pretend lights and a pretend hub, for trying every screen with no hardware.
 import { NEEWER, neewer, guessNeewer, MODEL_PRESETS, PROFILES, toHex, fromHex } from './protocols.js';
+// Standard Bluetooth Battery Service. Full 128-bit strings: Bluefy rejects the short forms.
+const BATTERY = { service: '0000180f-0000-1000-8000-00805f9b34fb', level: '00002a19-0000-1000-8000-00805f9b34fb' };
 import { SMALLRIG, MeshNet, SmallRigLink, lq, within, asError } from './smallrig.js';
 import { EFFECTS, FxRunner } from './fx.js';
 
@@ -49,6 +51,16 @@ class Light {
   }
   push() {}
   forget() {}
+  // Battery level from the standard Bluetooth Battery Service, when the light has one (most don't say).
+  async watchBattery(server) {
+    try {
+      const svc = await within(4000, server.getPrimaryService(BATTERY.service), 'Battery');
+      const ch = await within(4000, svc.getCharacteristic(BATTERY.level), 'Battery');
+      const put = (dv) => { const b = Math.min(100, dv.getUint8(0)); if (b !== this.bat) { this.bat = b; render(this); } };
+      put(await ch.readValue());
+      try { ch.addEventListener('characteristicvaluechanged', (e) => put(e.target.value)); await ch.startNotifications(); } catch {}
+    } catch { /* not offered: battery shows as not reported */ }
+  }
   setStatus(status, error = '') {
     if (status !== this.status || error !== this.error) blog(`${this.name}: ${status}${error ? ' · ' + error : ''}`);
     this.status = status; this.error = error; render(this);
@@ -86,6 +98,7 @@ class BleNeewerLight extends Light {
       this.ctl = await within(8000, svc.getCharacteristic(NEEWER.control), 'Reading the light');
       this.setStatus('ok');
       this.push({ on: this.state.on, mode: this.state.mode }); // resend full state
+      this.watchBattery(server);
     } catch (e) {
       this.ctl = null; try { this.device.gatt.disconnect(); } catch {}
       if (this.device.gatt.connected === false && /NotFound|no services|not found|No Characteristics/i.test(`${e.name} ${e.message}`) && !/took too long/.test(e.message)) {
@@ -286,6 +299,7 @@ async function addBleLight(showAll = false, kind = 'neewer') {
   if (!navigator.bluetooth) return notice(noBleReason(), true);
   const sr = kind === 'smallrig';
   const optionalServices = [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy];
+  const optAll = [...optionalServices, BATTERY.service]; // battery is asked for, never filtered on
   // Neewer lights are recognised by their advertised name (NEEWER-…, NW-…, NWR…, SL…, NH-…), the same way
   // Neewer's own apps find them. Name-only filters: Bluefy shows nothing when a filter mixes in services
   // a light doesn't advertise. SmallRig mesh lights advertise the mesh service, not a useful name.
@@ -298,8 +312,8 @@ async function addBleLight(showAll = false, kind = 'neewer') {
     // "Show all" on iPhone means every device that has a name: Bluefy lists nameless devices as long codes
     // nobody can tell apart. One filter per possible first character matches any name at all.
     device = await pickDevice(showAll
-      ? (IOS ? { filters: [...NAMED.map((namePrefix) => ({ namePrefix })), ...optionalServices.map((u) => ({ services: [u] }))], optionalServices } : { acceptAllDevices: true, optionalServices })
-      : { filters, optionalServices });
+      ? (IOS ? { filters: [...NAMED.map((namePrefix) => ({ namePrefix })), ...optionalServices.map((u) => ({ services: [u] }))], optionalServices: optAll } : { acceptAllDevices: true, optionalServices: optAll })
+      : { filters, optionalServices: optAll });
   } catch (e) {
     // Ask after the fact: awaiting before requestDevice can use up the click that Chrome requires.
     let off = false; try { off = navigator.bluetooth.getAvailability && !(await navigator.bluetooth.getAvailability()); } catch {}
@@ -424,7 +438,7 @@ async function repickNext() {
   }
   let device;
   try {
-    const optionalServices = [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy];
+    const optionalServices = [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy, BATTERY.service];
     // Bluefy can miss lights with name filters, so the iPhone gets the full list.
     const iosFilters = [...NEEWER_NAMES.map((namePrefix) => ({ namePrefix })), ...(left.some((l) => l.needsPick === 'sr') ? [{ services: [SMALLRIG.prov] }, { services: [SMALLRIG.proxy] }] : [])];
     device = await pickDevice({ filters: IOS ? iosFilters : filters, optionalServices });
@@ -543,6 +557,7 @@ class Hub {
     if (!l) { l = new HubLight(id, this, r.id); lights.set(id, l); }
     l.name = r.name; l.kind = r.kind; l.caps = r.caps; l.cfg = r.cfg || null; l.mac = r.mac || ''; l.bleName = r.bleName || ''; l.hubKey = r.id;
     l.rssi = r.connected ? r.rssi || 0 : 0;
+    l.bat = r.bat ?? null; l.pw = r.pw || null;
     l.ext = r.connected && r.via ? r.via : ''; // driven by a range extender
     l.hubMeta = { ...(r.role != null ? { role: r.role } : {}), ...(r.tag ? { tag: r.tag } : {}) }; l.model = r.kind === 'smallrig' ? 'RC 60C' : '';
     if (!userHolds(l)) Object.assign(l.state, r.state || {});
@@ -679,7 +694,7 @@ function viewOf(l) {
   return {
     id: l.id, key: keyOf(l), name: l.name, role: m.role, tag: m.tag, model: modelOf(l), brand: brandOf(l),
     via: l instanceof HubLight ? 'hub' : l instanceof DemoLight ? (l.via || 'direct') : 'direct',
-    ext: l.ext || '', st, sig: st.k === 'ok' ? sigOf(l) : null,
+    ext: l.ext || '', st, sig: st.k === 'ok' ? sigOf(l) : null, bat: l.bat ?? null, pw: l.pw || null,
     on: !!s.on, mode: s.mode === 'hsi' && l.caps.rgb ? 'colour' : 'white', bri: s.bri, cct: clampK(l, s.cct), tint: Math.round((s.gm || 0) / 5), hue: s.hue, sat: s.sat,
     rgb: !!l.caps.rgb, gm: l.caps.gm !== false, cctMin: l.caps.cctMin || 2700, cctMax: l.caps.cctMax || 6500,
     neewer: l instanceof BleNeewerLight || (l instanceof HubLight && !!l.cfg),
@@ -881,12 +896,12 @@ function startDemo() {
   demo = true;
   for (const l of [...lights.values()]) if (l instanceof DemoLight) lights.delete(l.id);
   [
-    new DemoLight('demo-key', 'NEEWER-TL97C', 'TL97C', 'Neewer', { bri: 80, cct: 5600 }, { sig: 3 }),
-    new DemoLight('demo-fill', 'Smallrig 60C Mesh Device', 'RC 60C', 'SmallRig', { bri: 45, cct: 4300 }, { sig: 2, via: 'hub' }),
-    new DemoLight('demo-hair', 'Hair', 'TL21C', 'Neewer', { bri: 60, cct: 3200 }, { sig: 1, status: 'wait', error: 'Reconnecting…' }),
-    new DemoLight('demo-back', 'Backdrop', 'TL90C', 'Neewer', { mode: 'hsi', bri: 70, hue: 215, sat: 85 }, { sig: 3 }),
-    new DemoLight('demo-prac', 'Desk lamp', 'TL90C', 'Neewer', { bri: 30, cct: 2700 }, { sig: 1, status: 'off', retrying: true }),
-  ].concat(Array.from({ length: 6 }, (_, k) => new DemoLight(`demo-x${k}`, ['NEEWER-TL97C Left rim light on the long boom arm', 'Smallrig 60C Mesh Device (studio B, back wall)', 'NEEWER-CB60B', 'Smallrig 60C Mesh Device', 'NEEWER-TL21C', 'NEEWER-RGB660 PRO II'][k], ['TL97C', 'RC 60C', 'CB60B', 'RC 60C', 'TL21C', 'RGB660'][k], k % 2 ? 'SmallRig' : 'Neewer', { bri: 20 + k * 12, cct: 3200 + k * 500 }, { sig: 1 + (k % 3) })))
+    new DemoLight('demo-key', 'NEEWER-TL97C', 'TL97C', 'Neewer', { bri: 80, cct: 5600 }, { sig: 3, bat: 64 }),
+    new DemoLight('demo-fill', 'Smallrig 60C Mesh Device', 'RC 60C', 'SmallRig', { bri: 45, cct: 4300 }, { sig: 2, via: 'hub', pw: 'mains' }),
+    new DemoLight('demo-hair', 'Hair', 'TL21C', 'Neewer', { bri: 60, cct: 3200 }, { sig: 1, status: 'wait', error: 'Reconnecting…', bat: 18 }),
+    new DemoLight('demo-back', 'Backdrop', 'TL90C', 'Neewer', { mode: 'hsi', bri: 70, hue: 215, sat: 85 }, { sig: 3, bat: 9 }),
+    new DemoLight('demo-prac', 'Desk lamp', 'TL90C', 'Neewer', { bri: 30, cct: 2700 }, { sig: 1, status: 'off', retrying: true, bat: 31 }),
+  ].concat(Array.from({ length: 6 }, (_, k) => new DemoLight(`demo-x${k}`, ['NEEWER-TL97C Left rim light on the long boom arm', 'Smallrig 60C Mesh Device (studio B, back wall)', 'NEEWER-CB60B', 'Smallrig 60C Mesh Device', 'NEEWER-TL21C', 'NEEWER-RGB660 PRO II'][k], ['TL97C', 'RC 60C', 'CB60B', 'RC 60C', 'TL21C', 'RGB660'][k], k % 2 ? 'SmallRig' : 'Neewer', { bri: 20 + k * 12, cct: 3200 + k * 500 }, { sig: 1 + (k % 3), bat: [82, null, 47, 100, 22, null][k] })))
     // ?demo=N shows N lights (1 to 11), for testing one, two, and more than fit.
     .slice(0, Math.max(1, Math.min(11, +new URLSearchParams(location.search).get('demo') || 5)))
     .forEach((l, i) => { lights.set(l.id, l); metaStore[l.id] = { role: ['KEY', 'FILL', 'HAIR', 'BG', 'PRAC', 'KEY', 'FILL', 'BACK', 'HAIR', 'BG', 'PRAC'][i], tag: ['#FFE14D', '#4D9BFF', '#FF7AC6', '#B07CFF', '#3DDC84', '#FF5A5F', '#FF9F1C', '#2EC4B6', '#FFE14D', '#4D9BFF', '#FF7AC6'][i] }; });

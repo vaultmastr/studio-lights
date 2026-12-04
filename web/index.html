@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Studio Lights">
 <meta name="theme-color" content="#07080C">
-<meta name="build" content="1 Dec · 35">
+<meta name="build" content="5 Dec · 36">
 <title>Studio Lights</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
@@ -60,6 +60,54 @@ button:disabled{opacity:.45;cursor:default}
 .scroll{overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch}
 .scroll .fader{touch-action:pan-y}
 .mchip{width:18px;height:18px;border-radius:var(--radius-xs);border:2px solid var(--line-strong);flex:none}
+/* Top: always clear of the iPhone status bar, with a gap (Bluefy and the home-screen app both draw under it). */
+#app{padding-top:max(var(--space-16),calc(env(safe-area-inset-top) + var(--space-12)))}
+/* ---- Lights screen (build 36): battery strip, compact master, grid / list. Built from tokens; to be added to the design system. ---- */
+.lpage{gap:var(--space-10)!important}
+/* Battery: glyph filled to the level, % beside it. Low (20% or less) is red with the word. */
+.bat{display:inline-flex;align-items:center;gap:var(--space-4);font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+.bat.low{color:var(--bad)}
+.bat.mid{color:var(--warn)}
+.bat.na{color:var(--text-muted)}
+.bstrip{display:flex;flex-wrap:wrap;gap:var(--space-6);padding:var(--space-6);border-radius:var(--radius-xl)}
+.bchip{flex:none;height:30px;display:flex;align-items:center;gap:var(--space-6);padding:0 var(--space-6);border-radius:var(--radius-md);background:var(--control);border:1px solid var(--line)}
+.bchip .role{height:16px;padding:0 5px}
+.bchip .bat svg{display:none}
+.bchip.low{border:2px solid var(--bad)}
+.bchip.low .bat svg,.bchip .bat.na svg{display:inline}
+/* Master in one row. */
+.mrow{display:flex;align-items:center;gap:var(--space-10);padding:var(--space-8) var(--space-10) var(--space-8) var(--space-14);border-radius:var(--radius-xl)}
+.mrow .tx{flex:none;text-align:left}
+.mrow .tx b{font-size:16px;line-height:20px;display:flex;align-items:center;gap:var(--space-4);overflow:visible}
+.mrow .fader{min-height:var(--size-touch-min);border-radius:var(--radius-md)}
+.mrow .num{flex:none;font-size:24px;min-width:66px;margin-left:var(--space-6);text-align:right}
+/* Scenes share a row with the grid / list switch. */
+.scn{flex:none;align-items:center;gap:var(--space-8)}
+.scn .chips{flex:1;min-width:0;flex-wrap:nowrap;margin:calc(-1*var(--space-10)) 0 calc(-1*var(--space-10)) calc(-1*var(--space-16));padding:var(--space-10) 0 var(--space-10) var(--space-16)}
+.sl-root.lap .scn .chips{margin-left:calc(-1*var(--space-12));padding-left:var(--space-12)}
+.vseg{padding:3px;border-radius:var(--radius-md)}
+.vseg button{width:var(--size-touch-min);height:var(--size-touch-min);padding:0;border-radius:var(--radius-sm)}
+/* Grid: two compact cards a row. The card takes the light's live colour; its edge keeps the tag colour. */
+.lgrid{display:grid;grid-template-columns:1fr 1fr;gap:var(--space-10);align-content:start}
+.card{border-radius:var(--radius-2xl);padding:var(--space-10) var(--space-12) var(--space-12);display:flex;flex-direction:column;gap:var(--space-8);background:linear-gradient(0deg,var(--tintc),var(--tintc)),var(--glass);border-color:var(--tagb);min-width:0}
+.card.sel,.lrow.sel{border:2px solid var(--selected)}
+.card .top{display:flex;align-items:center;gap:var(--space-6);height:var(--size-control-sm)}
+.card .orb,.lrow .orb{width:24px;height:24px;border-radius:var(--radius-sm)}
+.card .nm{flex:1;min-width:0;font-size:16px;line-height:20px;font-weight:700;overflow-wrap:anywhere;text-align:left}
+.card .pc{font-size:18px;line-height:20px}
+.card .meta{display:flex;align-items:center;justify-content:space-between;gap:var(--space-6);min-height:18px}
+.card .meta .rd{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--text-muted);white-space:nowrap}
+.card .fader{flex:none;height:var(--size-touch-min);min-height:var(--size-touch-min);margin-top:auto;border-radius:var(--radius-md)}
+.card .fix{height:var(--size-touch-min);width:100%;margin-top:auto;padding:0 var(--space-8);font-size:15px}
+/* List: one thin row a light; open it to slide. */
+.llist{display:flex;flex-direction:column;gap:var(--space-6)}
+.lrow{display:flex;align-items:center;gap:var(--space-10);min-height:60px;padding:var(--space-8) var(--space-10) var(--space-8) var(--space-12);border-radius:var(--radius-xl);background:linear-gradient(0deg,var(--tintc),var(--tintc)),var(--glass);border-color:var(--tagb)}
+.lrow .mid{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--space-2);text-align:left}
+.lrow .nm{font-size:16px;line-height:20px;font-weight:700;overflow-wrap:anywhere}
+.lrow .ln2{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-6);font-size:13px;font-weight:600;color:var(--text-muted);white-space:nowrap}
+.lrow .ln2 b{color:var(--text);font-variant-numeric:tabular-nums}
+.lrow .ln2 .role{height:16px;padding:0 5px}
+.lrow .fix{height:var(--size-touch-min);padding:0 var(--space-12);font-size:15px}
 </style>
 </head>
 <body class="sl-root">

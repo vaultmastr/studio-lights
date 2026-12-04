@@ -12,11 +12,11 @@ const store = {
 /* ---------- screen state (what's on screen; light state lives in svc) ---------- */
 const S = {
   page: /[?&]setup\b/.test(location.search) ? 'hub' : 'lights', /* opened from the hub's hotspot sign-in: straight to Wi-Fi setup */ sel: null, sheet: false, theme: store.get('sl.theme', 'dark'), follow: store.get('sl.follow', false),
-  naming: false, edit: null, confirm: false, nameSaved: false, flash: false, pick: null, passEdit: false,
+  view: store.get('sl.view', 'grid'), naming: false, edit: null, confirm: false, nameSaved: false, flash: false, pick: null, passEdit: false,
 };
 const TAGS = [['#FF5A5F', 'Red'], ['#FF9F1C', 'Orange'], ['#FFE14D', 'Yellow'], ['#3DDC84', 'Green'], ['#2EC4B6', 'Teal'], ['#4D9BFF', 'Blue'], ['#B07CFF', 'Purple'], ['#FF7AC6', 'Pink']];
 const ROLES = svc.ROLES;
-const persist = () => { store.set('sl.theme', S.theme); store.set('sl.follow', S.follow); };
+const persist = () => { store.set('sl.theme', S.theme); store.set('sl.follow', S.follow); store.set('sl.view', S.view); };
 
 /* ---------- colour ---------- */
 const STOPS = [[2700, [255, 169, 77]], [3200, [255, 192, 120]], [4300, [255, 221, 184]], [5600, [255, 244, 232]], [6500, [228, 237, 255]]];
@@ -77,6 +77,8 @@ const I = {
   cube: svg('<rect x="5" y="3" width="12" height="16" rx="2"/><circle cx="11" cy="11" r="3"/>', 26),
   chip: svg('<rect x="6" y="6" width="10" height="10" rx="1.5"/><path d="M9 2.5V6M13 2.5V6M9 16v3.5M13 16v3.5M2.5 9H6M2.5 13H6M16 9h3.5M16 13h3.5"/>', 26),
   fx: svg('<path d="M12 2.5L5 12.5h5.5l-1 7 7-10h-5.5z"/>'),
+  list: svg('<path d="M3 5h16M3 11h16M3 17h16"/>'),
+  plug: svg('<path d="M8 3v4M14 3v4M5.5 7h11v3a5.5 5.5 0 0 1-11 0zM11 15.5V19"/>', 16),
   lock: svg('<rect x="5" y="10" width="12" height="8" rx="2"/><path d="M8 10V7.5a3 3 0 0 1 6 0V10"/>', 18),
 };
 
@@ -88,16 +90,41 @@ function stat(l) {
   return `<span class="st" style="color:var(${COLOR[k]})">${k === 'ok' ? '<i class="dot"></i>' : ring ? '<i class="dot" style="background:none;border:2px solid currentColor"></i>' : '<i class="spin"></i>'}${esc(l.st.label)}</span>`;
 }
 const fader = (key, cls, label, bg) => `<div class="fader ${cls}" data-f="${key}" data-p="${key}" tabindex="0" role="slider" aria-label="${label}"${bg ? ` data-bg="${bg}"` : ''}></div>`;
+// Battery: glyph filled to the level. 20% or less is Low (red, with the word); "–" when the light doesn't report it.
+const batG = (p) => `<svg aria-hidden="true" width="24" height="14" viewBox="0 0 24 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="1" y="1" width="19" height="12" rx="3"/><path d="M22.5 5v4" stroke-linecap="round"/>${p == null ? '' : `<rect x="3.5" y="3.5" width="${Math.max(1.5, (14 * p) / 100).toFixed(1)}" height="7" rx="1.2" fill="currentColor" stroke="none"/>`}</svg>`;
+const isLow = (l) => l.bat != null && l.bat <= 20;
+function bat(l, word = true) {
+  if (l.pw === 'mains') return `<span class="bat na" aria-label="Mains power">${I.plug}USB-C</span>`;
+  if (l.bat == null) return `<span class="bat na" aria-label="Battery not reported">${batG(null)}–</span>`;
+  const c = isLow(l) ? ' low' : l.bat <= 35 ? ' mid' : '';
+  return `<span class="bat${c}" aria-label="Battery ${l.bat}%">${batG(l.bat)}${l.bat}%${c === ' low' && word ? ' Low' : ''}</span>`;
+}
+// Every light's battery at a glance, lowest first; mains-powered last.
+function strip() {
+  const s = [...LS].sort((a, b) => (a.pw === 'mains') - (b.pw === 'mains') || (a.bat ?? 999) - (b.bat ?? 999));
+  return `<div class="bstrip glass" role="list" aria-label="Battery levels, lowest first">${s.map((l) => {
+    const v = l.pw === 'mains' ? `<span class="bat na" aria-label="Mains power">${I.plug}</span>` : l.bat == null ? '<span class="bat na" aria-label="Battery not reported">–</span>' : bat(l);
+    return `<button class="bchip${isLow(l) ? ' low' : ''}" role="listitem" data-act="open" data-arg="${l.id}" aria-label="${esc(l.name)}"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${v}</button>`;
+  }).join('')}</div>`;
+}
+// The tile takes the light's live colour (white warmth or colour hue); off or unreachable, a faint tag tint.
+const tintOf = (l) => (l.st.k === 'ok' && l.on ? css(rgbOf(l), 0.32) : hexA(l.tag, 0.14));
+const orbOf = (l, on) => `<span class="orb${on ? '' : ' dim'}" style="background:${css(rgbOf(l))}${on ? ';box-shadow:0 0 14px ' + css(rgbOf(l), 0.75) : ''}"></span>`;
+const togL = (l, live, on) => (live ? tog('toggle', l.id, on, l.name + ' on or off') : tog('toggle', l.id, false, l.name + ' on or off').replace('<button', '<button disabled'));
 function tile(l, sel) {
-  const live = l.st.k === 'ok', on = live && l.on, c = rgbOf(l), k = 'b_' + l.id;
-  const sub = l.ext ? `${esc(l.model || l.brand)} · via extender` : l.model ? `${esc(l.model)} · ${esc(l.brand)}` : esc(l.brand);
-  const top = `<div class="row" style="flex:none;align-items:center;gap:var(--space-10)"><button class="tmain" data-act="open" data-arg="${l.id}" aria-label="Open ${esc(l.name)}"><span class="orb${on ? '' : ' dim'}" style="background:${css(c)}${on ? ';box-shadow:0 0 22px ' + css(c, 0.75) : ''}"></span>`
-    + `<span class="tx"><span class="row" style="align-items:center;gap:var(--space-6);height:var(--size-badge)"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${live ? sigBars(l.sig) : stat(l)}</span><b>${esc(l.name)}</b><span class="sub">${sub}</span></span></button>`
-    + (live ? tog('toggle', l.id, on, l.name + ' on or off') : tog('toggle', l.id, false, l.name + ' on or off').replace('<button', '<button disabled')) + '</div>';  // the switch keeps its place, so the name never re-wraps when a light drops out
+  const live = l.st.k === 'ok', on = live && l.on, k = 'b_' + l.id;
+  const top = `<div class="top">${orbOf(l, on)}<span class="role" style="background:${l.tag}">${esc(l.role)}</span><span style="flex:1"></span>${togL(l, live, on)}</div>`
+    + `<div class="row" style="align-items:flex-start;gap:var(--space-6)"><button class="nm" data-act="open" data-arg="${l.id}" aria-label="Open ${esc(l.name)}">${esc(l.name)}</button>${live ? `<b class="num pc" data-t="${k}"></b>` : ''}</div>`;
   const bot = live
-    ? `<div class="row" style="flex:none;height:var(--size-control);align-items:stretch;gap:var(--space-10)">${fader(k, 'fill', 'Brightness of ' + esc(l.name))}<div class="pct" style="justify-content:center"><b data-t="${k}"></b><span>${modeText(l)}</span></div></div>`
-    : l.st.fix ? `<button class="fix${l.st.quiet ? ' q' : ''}" data-act="fix" data-arg="${l.id}">${esc(l.st.fix)}</button>` : '';
-  return `<div class="tile glass${sel ? ' sel' : ''}" style="--tintc:${hexA(l.tag, 0.30)};--tagb:${hexA(l.tag, 0.75)}">${top}${bot}</div>`;
+    ? `<div class="meta">${bat(l)}<span class="rd">${modeText(l)}${l.ext ? ' · ext' : ''}</span></div>${fader(k, 'fill', 'Brightness of ' + esc(l.name))}`
+    : `<div class="meta">${stat(l)}</div>${l.st.fix ? `<button class="fix${l.st.quiet ? ' q' : ''}" data-act="fix" data-arg="${l.id}">${esc(l.st.fix)}</button>` : ''}`;
+  return `<div class="card glass${sel ? ' sel' : ''}" style="--tintc:${tintOf(l)};--tagb:${hexA(l.tag, 0.75)}">${top}${bot}</div>`;
+}
+function lrow(l, sel) {
+  const live = l.st.k === 'ok', on = live && l.on, k = 'b_' + l.id;
+  const ln2 = `<span class="role" style="background:${l.tag}">${esc(l.role)}</span>` + (live ? `<b data-t="${k}"></b>${modeText(l)}` : stat(l));
+  return `<div class="lrow glass${sel ? ' sel' : ''}" style="--tintc:${tintOf(l)};--tagb:${hexA(l.tag, 0.75)}">${orbOf(l, on)}<button class="mid" data-act="open" data-arg="${l.id}" aria-label="Open ${esc(l.name)}"><span class="nm">${esc(l.name)}</span><span class="ln2">${ln2}</span></button>`
+    + (live ? bat(l) + togL(l, live, on) : l.st.fix ? `<button class="fix${l.st.quiet ? ' q' : ''}" data-act="fix" data-arg="${l.id}">${esc(l.st.fix)}</button>` : '') + '</div>';
 }
 function chips() {
   const sc = svc.scenes();
@@ -123,11 +150,15 @@ function empty() {
 }
 function vList(selId) {
   if (!LS.length) return banners() + empty();
-  return banners() + chips()
-    + `<section class="panel glass" style="flex:none;gap:var(--space-12)"><div class="row" style="align-items:center;gap:var(--space-12)"><button class="tx" style="flex:1;text-align:left" data-act="openMaster" aria-label="All lights: colour and white for every light"><span class="lbl">Master</span><b style="display:flex;align-items:center;gap:var(--space-6);overflow:visible">All lights<span class="mchip" data-bg="mswatch"></span>${I.chev}</b></button>`
-    + `<span class="num" style="font-size:30px" data-t="master"></span>${tog('toggleAll', '', svc.anyOn(), 'All lights on or off', true)}</div>`
-    + `<div class="row" style="height:var(--size-touch-min)">${fader('master', 'fill', 'Master brightness')}</div></section>`
-    + `<div class="scroll bleed">${LS.map((l) => tile(l, l.id === selId)).join('')}</div>`;
+  const grid = S.view !== 'list';
+  const vseg = `<nav class="seg glass vseg" aria-label="Show lights as"><button class="${grid ? 'on' : ''}" data-act="view" data-arg="grid" aria-label="Grid" aria-pressed="${grid}">${I.scenes}</button><button class="${grid ? '' : 'on'}" data-act="view" data-arg="list" aria-label="List" aria-pressed="${!grid}">${I.list}</button></nav>`;
+  const plain = !S.naming && S.edit == null;
+  return banners() + '<div class="scroll bleed page lpage">' + strip()
+    + `<section class="mrow glass"><button class="tx" data-act="openMaster" aria-label="All lights: colour and white for every light"><span class="lbl">Master</span><b>All<span class="mchip" data-bg="mswatch"></span>${I.chev}</b></button>`
+    + `<div class="fader fill" data-f="master" data-p="master" tabindex="0" role="slider" aria-label="Master brightness"></div><span class="num" data-t="master"></span>${tog('toggleAll', '', svc.anyOn(), 'All lights on or off')}</section>`
+    + (plain ? `<div class="row scn">${chips()}${vseg}</div>` : chips())
+    + (grid ? `<div class="lgrid">${LS.map((l) => tile(l, l.id === selId)).join('')}</div>` : `<div class="llist">${LS.map((l) => lrow(l, l.id === selId)).join('')}</div>`)
+    + '</div>';
 }
 const subLine = () => `${okCount()} of ${LS.length} connected${svc.demo ? ' · demo' : ''}`;
 function vLights() {
@@ -415,6 +446,7 @@ const A = {
   sceneUpdate() { svc.updateScene(S.edit); S.edit = null; },
   sceneDelete() { svc.deleteScene(S.edit); S.edit = null; },
   theme(t) { S.theme = t; persist(); },
+  view(v) { S.view = v === 'list' ? 'list' : 'grid'; persist(); },
   follow() { S.follow = !S.follow; persist(); if (S.follow) applySystem(); },
   demo() { svc.startDemo(); S.page = 'lights'; }, demoOff() { svc.stopDemo(); },
   findNets() { S.pick = null; svc.findNets(); },
