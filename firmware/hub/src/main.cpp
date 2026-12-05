@@ -516,10 +516,16 @@ static void startScan(bool bg = false) {
 static Light *proxyOwner(const std::string &sd, bool &ours) {
   ours = false;
   if (sd.size() >= 9 && sd[0] == 0x00) { ours = Bytes(sd.begin() + 1, sd.begin() + 9) == net.netId; return nullptr; }
-  if (sd.size() >= 17 && sd[0] == 0x01) {
+  if (sd.size() >= 17 && (sd[0] == 0x01 || sd[0] == 0x03)) {
+    // Node Identity (0x01), or Private Node Identity (0x03, Mesh 1.1) which a light can switch to
+    // after a power cycle, at a fresh random address each time.
     Bytes hash(sd.begin() + 1, sd.begin() + 9), rnd(sd.begin() + 9, sd.begin() + 17);
     for (auto *l : lights)
-      if (l->kind == Kind::SmallRig && l->unicast && mesh::identityMatches(net, hash, rnd, l->unicast)) { ours = true; return l; }
+      if (l->kind == Kind::SmallRig && l->unicast && mesh::identityMatches(net, hash, rnd, l->unicast, sd[0] == 0x03)) { ours = true; return l; }
+  }
+  if (sd.size() >= 17 && sd[0] == 0x02) {  // Private Network Identity (Mesh 1.1)
+    Bytes hash(sd.begin() + 1, sd.begin() + 9), rnd(sd.begin() + 9, sd.begin() + 17);
+    ours = mesh::privateNetMatches(net, hash, rnd); return nullptr;
   }
   return nullptr;
 }
@@ -547,7 +553,11 @@ static void absorbFound() {
     Light *known = findByAddr(addr);
     if (f.srProxy) {
       bool ours; Light *owner = proxyOwner(f.svcData, ours);
-      if (!ours) { foreign.insert(f.addr); continue; }  // someone else's mesh (SmallGoGo, another app)
+      if (!ours) {  // someone else's mesh (SmallGoGo, another app)
+        if (foreign.size() > 40) foreign.clear();
+        if (foreign.insert(f.addr).second) hlog("Mesh light %s (advert type %d) isn't on the hub's network\n", f.addr.c_str(), f.svcData.empty() ? -1 : (int)(uint8_t)f.svcData[0]);
+        continue;
+      }
       if (!owner && !known) {
         // Ours, at an address we don't know: a light of ours that moved after pairing. Give it to the
         // SmallRig light that's been unreachable longest (the only one, in practice).
