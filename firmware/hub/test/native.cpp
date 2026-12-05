@@ -29,6 +29,14 @@ int main(int argc, char **argv) {
   auto pdus = accessPdus(n6, 0x1201, unhex("0056341263964771734fbd76e3b40519d1d94a48"), &dk, 4);
   eq("message 6 seg 0", pdus.size() > 0 ? hex(pdus[0]) : "", "68cab5c5348a230afba8c63d4e686364979deaf4fd40961145939cda0e");
   eq("message 6 seg 1", pdus.size() > 1 ? hex(pdus[1]) : "", "681615b5dd4a846cae0c032bf0746f44f1b8cc8ce5edc57e55beed49c0");
+  // Mesh Profile sample data 8.4.1 (node identity), and the private forms round-trip
+  Net ni; ni.netKey = unhex("7dd7364cd842ad18c17c2b820c84c3d6"); ni.appKey = unhex("63964771734fbd76e3b40519d1d94a48"); ni.derive();
+  eq("node identity", identityMatches(ni, unhex("00861765aefcc57b"), unhex("34ae608fbbc1f2c6"), 0x1201) ? "yes" : "no", "yes");
+  { Bytes r = unhex("0102030405060708"), pad = unhex("000000000003");
+    Bytes h = sub(aes(ni.identityKey, cat({pad, r, be16(0x1201)})), 8);
+    eq("private node identity", identityMatches(ni, h, r, 0x1201, true) && !identityMatches(ni, h, r, 0x1201) ? "yes" : "no", "yes");
+    Bytes hn = sub(aes(ni.identityKey, cat({ni.netId, r})), 8);
+    eq("private network identity", privateNetMatches(ni, hn, r) ? "yes" : "no", "yes"); }
   // print a few values for the JS comparison
   Net j; j.netKey = unhex("00112233445566778899aabbccddeeff"); j.appKey = unhex("ffeeddccbbaa99887766554433221100"); j.iv = 0; j.src = 0x7e12; j.seq = 1000; j.derive();
   auto a = accessPdus(j, 0x0005, cat({PREFIXES[0], lqCct(4300, 45, 2)}), nullptr);

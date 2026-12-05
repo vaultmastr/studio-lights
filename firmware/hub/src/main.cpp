@@ -68,7 +68,8 @@ struct Light {
   volatile bool live = false, writing = false;  // live: ready for the writer task; writing: it is mid-write
   int8_t rssi = 0;
   int8_t bat = -1;  // battery %, from the standard Battery Service when the light has one; -1 = not reported
-  bool batTried = false;  // looked for the Battery Service on this connection (a minute after it came up)
+  bool batTried = false;
+  bool heard = false;  // seen advertising since the last connect attempt: try it now  // looked for the Battery Service on this connection (a minute after it came up)
   NimBLERemoteCharacteristic *batCh = nullptr;
   uint32_t lastTry = 0, lostAt = 0, tries = 0;
   String err;
@@ -497,25 +498,34 @@ class ScanCB : public NimBLEAdvertisedDeviceCallbacks {
 static ScanCB scanCB;
 static void onScanEnd(NimBLEScanResults) { scanning = false; }
 
-static void startScan() {
+// bg: a short, light listen for lights that went away (switched off), so they're reconnected the moment
+// they advertise instead of the hub blindly retrying them and holding up everything else.
+static bool bgScan = false;
+static void startScan(bool bg = false) {
   if (scanning) return;
-  scanning = true; lastScan = millis();
-  hlog("BLE scan…" "\n");
+  scanning = true; bgScan = bg; lastScan = millis();
+  if (!bg) hlog("BLE scan…" "\n");
   NimBLEScan *scan = NimBLEDevice::getScan();
   scan->setAdvertisedDeviceCallbacks(&scanCB, true);
-  scan->setActiveScan(true);
-  scan->setInterval(97); scan->setWindow(67);
-  scan->start(SCAN_SECONDS, onScanEnd, false);
+  scan->setActiveScan(!bg);
+  if (bg) { scan->setInterval(160); scan->setWindow(48); } else { scan->setInterval(97); scan->setWindow(67); }
+  scan->start(bg ? 2 : SCAN_SECONDS, onScanEnd, false);
 }
 
 // Does this proxy advert belong to our network, and to which of our lights (if it says)?
 static Light *proxyOwner(const std::string &sd, bool &ours) {
   ours = false;
   if (sd.size() >= 9 && sd[0] == 0x00) { ours = Bytes(sd.begin() + 1, sd.begin() + 9) == net.netId; return nullptr; }
-  if (sd.size() >= 17 && sd[0] == 0x01) {
+  if (sd.size() >= 17 && (sd[0] == 0x01 || sd[0] == 0x03)) {
+    // Node Identity (0x01), or Private Node Identity (0x03, Mesh 1.1) which a light can switch to
+    // after a power cycle, at a fresh random address each time.
     Bytes hash(sd.begin() + 1, sd.begin() + 9), rnd(sd.begin() + 9, sd.begin() + 17);
     for (auto *l : lights)
-      if (l->kind == Kind::SmallRig && l->unicast && mesh::identityMatches(net, hash, rnd, l->unicast)) { ours = true; return l; }
+      if (l->kind == Kind::SmallRig && l->unicast && mesh::identityMatches(net, hash, rnd, l->unicast, sd[0] == 0x03)) { ours = true; return l; }
+  }
+  if (sd.size() >= 17 && sd[0] == 0x02) {  // Private Network Identity (Mesh 1.1)
+    Bytes hash(sd.begin() + 1, sd.begin() + 9), rnd(sd.begin() + 9, sd.begin() + 17);
+    ours = mesh::privateNetMatches(net, hash, rnd); return nullptr;
   }
   return nullptr;
 }
@@ -543,12 +553,17 @@ static void absorbFound() {
     Light *known = findByAddr(addr);
     if (f.srProxy) {
       bool ours; Light *owner = proxyOwner(f.svcData, ours);
-      if (!ours) { foreign.insert(f.addr); continue; }  // someone else's mesh (SmallGoGo, another app)
+      if (!ours) {  // someone else's mesh (SmallGoGo, another app)
+        if (foreign.size() > 40) foreign.clear();
+        if (foreign.insert(f.addr).second) hlog("Mesh light %s (advert type %d) isn't on the hub's network\n", f.addr.c_str(), f.svcData.empty() ? -1 : (int)(uint8_t)f.svcData[0]);
+        continue;
+      }
       if (!owner && !known) {
         // Ours, at an address we don't know: a light of ours that moved after pairing. Give it to the
         // SmallRig light that's been unreachable longest (the only one, in practice).
         for (auto *l : lights) if (l->kind == Kind::SmallRig && !l->ctl && l->unicast) { owner = l; break; }
       }
+      { Light *o = owner ? owner : known; if (o && !o->ctl) o->heard = true; }
       if (owner && !owner->ctl && !owner->addr.equalsIgnoreCase(addr)) {
         Lock lk;
         hlog("%s moved to %s\n", owner->name.c_str(), addr.c_str());
@@ -558,7 +573,7 @@ static void absorbFound() {
       }
       continue;
     }
-    if (known) continue;
+    if (known) { if (!known->ctl) known->heard = true; continue; }
     if (isExt) {
       if (f.neewer && !f.srNew && linked) {
         JsonDocument d; d["t"] = "found"; d["addr"] = f.addr; d["type"] = f.type; d["name"] = f.name; extSend(d);
@@ -1249,6 +1264,8 @@ void loop() {
   if (updateRequested) { updateRequested = false; runUpdate(); }
   if (isExt) { hubLink.loop(); extLetGo(); extReport(false); extUpdate(); }
   else autoUpdate();
+  // Look for lights during a background listen: stop it and do the full scan now.
+  if (scanRequested && scanning && bgScan) { NimBLEDevice::getScan()->stop(); scanning = false; }
   if (scanRequested) { scanRequested = false; if (!scanning) { foreign.clear(); pairedNew = false; userScan = true; } startScan(); }
   scanReport();
 
@@ -1267,8 +1284,11 @@ void loop() {
     if (isExt && !l->ctl && !extMayTry(l)) continue;
     if (!l->ctl) anyLost = true;
     bool settingUp = !isExt && l->kind == Kind::SmallRig && (l->unprovisioned || !l->configured) && l->tries < 6;
-    if (!l->ctl && !scanning && (settingUp || !studionet::hotspotBusy()) && millis() - l->lastTry > (settingUp ? 4000 : retryWait(l))) {
-      l->lastTry = millis(); l->tries++;
+    // A light that's been away for a few tries is only tried when it's heard advertising (or every
+    // 30 s as a fallback): a switched-off light never holds up new lights or the others.
+    bool away = !settingUp && l->tries >= 4 && !l->heard && millis() - l->lastTry < 30000;
+    if (!l->ctl && !away && !scanning && (settingUp || !studionet::hotspotBusy()) && (l->heard || millis() - l->lastTry > (settingUp ? 4000 : retryWait(l)))) {
+      l->lastTry = millis(); l->tries++; l->heard = false;
       hlog("Connecting %s…\n", l->name.c_str());
       if (l->kind == Kind::SmallRig) connectSmallRig(l); else connectNeewer(l);
       listDirty = true;
@@ -1293,7 +1313,8 @@ void loop() {
   // Service yet. Connecting is exactly as it was before build 36.
   (void)findBattery; (void)readBattery;
   // A light that's been away a while may have come back at a new address: look around now and then.
-  if (anyLost && !scanning && !studionet::hotspotBusy() && millis() - lastScan > 90000) startScan();
+  // and listen for away lights every few seconds (short, light scans), so they come back as soon as they're on.
+  if (anyLost && !scanning && !studionet::hotspotBusy() && millis() - lastScan > 5000) startScan(true);
 
   if (saveDirty && (int32_t)(millis() - saveAt) > 0) { saveDirty = false; saveLights(); }
   if (scanReady) { scanReady = false; ws.textAll(scanJson); }

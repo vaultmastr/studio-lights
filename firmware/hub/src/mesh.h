@@ -208,8 +208,13 @@ inline bool decryptAccess(const Net &n, const Bytes &key, bool akf, uint32_t seq
   return ccmDecrypt(key, nonce, upper, 4, access);
 }
 // Node Identity advert (service data type 1): does this hash belong to unicast address addr?
-inline bool identityMatches(const Net &n, const Bytes &hash8, const Bytes &random8, uint16_t addr) {
-  Bytes h = aes(n.identityKey, cat({Bytes(6, 0), random8, be16(addr)}));
+inline bool identityMatches(const Net &n, const Bytes &hash8, const Bytes &random8, uint16_t addr, bool priv = false) {
+  Bytes pad(6, 0); if (priv) pad[5] = 0x03;
+  Bytes h = aes(n.identityKey, cat({pad, random8, be16(addr)}));
   return sub(h, 8) == hash8;
+}
+// Private Network Identity: Hash = e(IdentityKey, NetworkID || Random), low 64 bits.
+inline bool privateNetMatches(const Net &n, const Bytes &hash8, const Bytes &random8) {
+  return sub(aes(n.identityKey, cat({n.netId, random8})), 8) == hash8;
 }
 }  // namespace mesh
