@@ -93,12 +93,11 @@ class BleNeewerLight extends Light {
   async connect() {
     this.wanted = true; this.setStatus('wait');
     try {
-      const server = await within(10000, this.device.gatt.connect(), 'Connecting');
+      const server = await within(15000, this.device.gatt.connect(), 'Connecting');
       const svc = await within(8000, server.getPrimaryService(NEEWER.service), 'Reading the light');
       this.ctl = await within(8000, svc.getCharacteristic(NEEWER.control), 'Reading the light');
       this.setStatus('ok');
       this.push({ on: this.state.on, mode: this.state.mode }); // resend full state
-      this.watchBattery(server);
     } catch (e) {
       this.ctl = null; try { this.device.gatt.disconnect(); } catch {}
       if (this.device.gatt.connected === false && /NotFound|no services|not found|No Characteristics/i.test(`${e.name} ${e.message}`) && !/took too long/.test(e.message)) {
@@ -240,9 +239,7 @@ function keepConnected(Cls) {
   };
   p.retryLater = function () {
     this.tries = (this.tries || 0) + 1;
-    // Quick at first, then every 10 s: a switched-off light retries without hogging Bluetooth, and
-    // comes back within seconds of being switched on (sooner when it's heard advertising).
-    const wait = Math.min(10000, 1000 * 2 ** Math.min(this.tries, 4));
+    const wait = Math.min(20000, 1000 * 2 ** Math.min(this.tries, 5));
     this.retrying = true; this.why = this.error && !/trying again/i.test(this.error) ? this.error.replace(/^Could not connect: /, '') : this.why;
     this.setStatus('off', 'Light is off or out of range. Trying again by itself.');
     clearTimeout(this.retryT);
@@ -254,7 +251,7 @@ function keepConnected(Cls) {
     clearTimeout(this.retryT);
     this.retryT = setTimeout(() => this.wanted && !this.isUp() && this.connect(), 300);
   };
-  p.wake = function (auto) {
+  p.wake = function () {
     if (this.wanted && !this.isUp() && !this.connecting) { this.tries = 0; this.fatal = false; this.connect(); }
   };
   // Where the browser supports it, connect as soon as the light is heard again.
@@ -282,7 +279,7 @@ const wakeAll = () => {
   clearTimeout(parkTimer);
   for (const l of lights.values()) {
     if (l.parked) { l.parked = false; l.wanted = true; }
-    l.wake?.(true);
+    l.wake?.();
   }
 };
 window.addEventListener('focus', wakeAll);
@@ -301,7 +298,6 @@ async function addBleLight(showAll = false, kind = 'neewer') {
   if (!navigator.bluetooth) return notice(noBleReason(), true);
   const sr = kind === 'smallrig';
   const optionalServices = [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy];
-  const optAll = [...optionalServices, BATTERY.service]; // battery is asked for, never filtered on
   // Neewer lights are recognised by their advertised name (NEEWER-…, NW-…, NWR…, SL…, NH-…), the same way
   // Neewer's own apps find them. Name-only filters: Bluefy shows nothing when a filter mixes in services
   // a light doesn't advertise. SmallRig mesh lights advertise the mesh service, not a useful name.
@@ -314,8 +310,8 @@ async function addBleLight(showAll = false, kind = 'neewer') {
     // "Show all" on iPhone means every device that has a name: Bluefy lists nameless devices as long codes
     // nobody can tell apart. One filter per possible first character matches any name at all.
     device = await pickDevice(showAll
-      ? (IOS ? { filters: [...NAMED.map((namePrefix) => ({ namePrefix })), ...optionalServices.map((u) => ({ services: [u] }))], optionalServices: optAll } : { acceptAllDevices: true, optionalServices: optAll })
-      : { filters, optionalServices: optAll });
+      ? (IOS ? { filters: [...NAMED.map((namePrefix) => ({ namePrefix })), ...optionalServices.map((u) => ({ services: [u] }))], optionalServices } : { acceptAllDevices: true, optionalServices })
+      : { filters, optionalServices });
   } catch (e) {
     // Ask after the fact: awaiting before requestDevice can use up the click that Chrome requires.
     let off = false; try { off = navigator.bluetooth.getAvailability && !(await navigator.bluetooth.getAvailability()); } catch {}
@@ -440,7 +436,7 @@ async function repickNext() {
   }
   let device;
   try {
-    const optionalServices = [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy, BATTERY.service];
+    const optionalServices = [NEEWER.service, SMALLRIG.prov, SMALLRIG.proxy];
     // Bluefy can miss lights with name filters, so the iPhone gets the full list.
     const iosFilters = [...NEEWER_NAMES.map((namePrefix) => ({ namePrefix })), ...(left.some((l) => l.needsPick === 'sr') ? [{ services: [SMALLRIG.prov] }, { services: [SMALLRIG.proxy] }] : [])];
     device = await pickDevice({ filters: IOS ? iosFilters : filters, optionalServices });
