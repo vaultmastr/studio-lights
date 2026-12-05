@@ -93,7 +93,7 @@ class BleNeewerLight extends Light {
   async connect() {
     this.wanted = true; this.setStatus('wait');
     try {
-      const server = await within(15000, this.device.gatt.connect(), 'Connecting');
+      const server = await within(10000, this.device.gatt.connect(), 'Connecting');
       const svc = await within(8000, server.getPrimaryService(NEEWER.service), 'Reading the light');
       this.ctl = await within(8000, svc.getCharacteristic(NEEWER.control), 'Reading the light');
       this.setStatus('ok');
@@ -240,7 +240,9 @@ function keepConnected(Cls) {
   };
   p.retryLater = function () {
     this.tries = (this.tries || 0) + 1;
-    const wait = Math.min(20000, 1000 * 2 ** Math.min(this.tries, 5));
+    // Quick at first, then once a minute: a light that's switched off mustn't slow the others down.
+    // It still comes straight back when it's heard advertising (watchAds) or a control is touched.
+    const wait = this.tries < 4 ? 1000 * 2 ** this.tries : 60000;
     this.retrying = true; this.why = this.error && !/trying again/i.test(this.error) ? this.error.replace(/^Could not connect: /, '') : this.why;
     this.setStatus('off', 'Light is off or out of range. Trying again by itself.');
     clearTimeout(this.retryT);
@@ -252,7 +254,9 @@ function keepConnected(Cls) {
     clearTimeout(this.retryT);
     this.retryT = setTimeout(() => this.wanted && !this.isUp() && this.connect(), 300);
   };
-  p.wake = function () {
+  p.wake = function (auto) {
+    // Opening the app doesn't chase lights that were already away: they reconnect when heard.
+    if (auto && (this.tries || 0) >= 4 && !this.parked) { this.watchAds(); return; }
     if (this.wanted && !this.isUp() && !this.connecting) { this.tries = 0; this.fatal = false; this.connect(); }
   };
   // Where the browser supports it, connect as soon as the light is heard again.
@@ -280,7 +284,7 @@ const wakeAll = () => {
   clearTimeout(parkTimer);
   for (const l of lights.values()) {
     if (l.parked) { l.parked = false; l.wanted = true; }
-    l.wake?.();
+    l.wake?.(true);
   }
 };
 window.addEventListener('focus', wakeAll);
