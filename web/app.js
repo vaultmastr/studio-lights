@@ -1059,7 +1059,17 @@ const svc = {
     }
     // An https page can't talk to the hub (the browser blocks ws:// from https), so Hub mode is
     // the hub's own page: open it in this browser. Lights stay paired on both sides.
-    if (m === 'hub' && location.protocol === 'https:') { location.href = 'http://studiolights.local/'; return; }
+    if (m === 'hub' && location.protocol === 'https:') {
+      // If the page is still here a moment later, the hub didn't open (phone not on the hub's Wi-Fi, or
+      // .local not found): say so, and offer the hub's fixed address on its own StudioLights Wi-Fi.
+      switchHelp = null; location.href = 'http://studiolights.local/';
+      setTimeout(() => {
+        if (document.visibilityState !== 'visible') return;
+        switchHelp = { text: 'Hub didn’t open. Join the StudioLights Wi-Fi (abcd1234) or the hub’s Wi-Fi, then try again.', btn: 'Open 192.168.4.1', run: () => { switchHelp = null; location.href = 'http://192.168.4.1/'; } };
+        changed();
+      }, 3000);
+      return;
+    }
     if (m === 'hub' && !servedByHub) {
       if (!hubs.size) addHub('studiolights.local');
       ctrl = 'hub'; store.set('sl.ctrl', ctrl);
