@@ -779,6 +779,13 @@ let ctrl = store.get('sl.ctrl', null) || (servedByHub || (!navigator.bluetooth &
 // The GitHub page (https) can never reach the hub, so an old 'hub' choice there means Direct.
 if (ctrl === 'hub' && location.protocol === 'https:') ctrl = 'direct';
 let switchHelp = null; // why switching needs a step, shown as a banner
+// The order of the lights on the Lights screen, by light key (hub id where there is one), so it
+// survives a hub restart and travels with the setup link to the GitHub app.
+let order = store.get('sl.order', []);
+function ordered(arr) {
+  const pos = new Map(order.map((k, i) => [k, i]));
+  return arr.map((l, i) => [l, pos.has(keyOf(l)) ? pos.get(keyOf(l)) : 1e6 + i]).sort((a, b) => a[1] - b[1]).map((x) => x[0]);
+}
 function visible() {
   const all = [...lights.values()];
   if (demo) return all.filter((l) => l instanceof DemoLight);
@@ -798,7 +805,7 @@ const APP_URL = 'https://vaultmastr.github.io/studio-lights/';
 const b64u = (str) => btoa(String.fromCharCode(...new TextEncoder().encode(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64u = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));
 function setupOf(h) {
-  const out = { v: 1, lights: [], scenes, mesh: h.exp?.mesh || null };
+  const out = { v: 1, lights: [], scenes, order, mesh: h.exp?.mesh || null };
   for (const l of lights.values()) {
     if (!(l instanceof HubLight) || l.hub !== h || l.kind === 'rc60b') continue;
     const m = metaOf(l);
@@ -808,6 +815,7 @@ function setupOf(h) {
 }
 function importSetup(b) {
   let added = 0, upd = 0;
+  if (Array.isArray(b.order) && b.order.length && JSON.stringify(b.order) !== JSON.stringify(order)) { order = b.order.map(String); store.set('sl.order', order); upd++; }
   if (b.mesh && mesh().adoptHub(b.mesh)) upd++;
   const used = new Set();
   for (const r of b.lights || []) {
@@ -974,7 +982,12 @@ const svc = {
   startDemo, stopDemo,
   get ble() { return !!navigator.bluetooth; },
   servedByHub, IOS, TAGS, ROLES,
-  lights() { return visible().map(viewOf); },
+  lights() { return ordered(visible()).map(viewOf); },
+  moveLight(id, d) {
+    const ks = ordered(visible()).map(keyOf), l = lights.get(id); if (!l) return;
+    const i = ks.indexOf(keyOf(l)), j = i + d; if (i < 0 || j < 0 || j >= ks.length) return;
+    [ks[i], ks[j]] = [ks[j], ks[i]]; order = ks; store.set('sl.order', order); changed();
+  },
   count() { const v = visible(); return { ok: v.filter((l) => statusOf(l).k === 'ok').length, all: v.length }; },
   set(id, patch) {
     const l = get(id); if (!l || !controllable(l)) return;
