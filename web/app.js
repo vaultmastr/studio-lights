@@ -240,9 +240,9 @@ function keepConnected(Cls) {
   };
   p.retryLater = function () {
     this.tries = (this.tries || 0) + 1;
-    // Quick at first, then once a minute: a light that's switched off mustn't slow the others down.
-    // It still comes straight back when it's heard advertising (watchAds) or a control is touched.
-    const wait = this.tries < 4 ? 1000 * 2 ** this.tries : 60000;
+    // Quick at first, then every 10 s: a switched-off light retries without hogging Bluetooth, and
+    // comes back within seconds of being switched on (sooner when it's heard advertising).
+    const wait = Math.min(10000, 1000 * 2 ** Math.min(this.tries, 4));
     this.retrying = true; this.why = this.error && !/trying again/i.test(this.error) ? this.error.replace(/^Could not connect: /, '') : this.why;
     this.setStatus('off', 'Light is off or out of range. Trying again by itself.');
     clearTimeout(this.retryT);
@@ -255,8 +255,6 @@ function keepConnected(Cls) {
     this.retryT = setTimeout(() => this.wanted && !this.isUp() && this.connect(), 300);
   };
   p.wake = function (auto) {
-    // Opening the app doesn't chase lights that were already away: they reconnect when heard.
-    if (auto && (this.tries || 0) >= 4 && !this.parked) { this.watchAds(); return; }
     if (this.wanted && !this.isUp() && !this.connecting) { this.tries = 0; this.fatal = false; this.connect(); }
   };
   // Where the browser supports it, connect as soon as the light is heard again.

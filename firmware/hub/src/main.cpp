@@ -790,9 +790,9 @@ static void probePrefix(Light *l) {
 // ---------- connecting ----------
 // A light that was switched off and on should be back within a couple of seconds: try every 1.5 s
 // for the first few minutes, then every 5 s (each try takes at most 3 s of radio time).
-// A light that's switched off must not hog the radio: quick retries at first, then slower. Seen
-// advertising in a scan, it's tried straight away (absorbFound), so it still comes back at once.
-static uint32_t retryWait(Light *l) { return l->tries < 4 ? 1500 : l->tries < 12 ? 8000 : 30000; }
+// Build 40: 1.5 s for the first few tries, then every 6 s (build 39's 30 s was too slow to come back).
+// A light heard in a scan is tried straight away (absorbFound).
+static uint32_t retryWait(Light *l) { return l->tries < 6 ? 1500 : 6000; }
 
 static bool bleConnect(Light *l) {
   if (!l->client) {
