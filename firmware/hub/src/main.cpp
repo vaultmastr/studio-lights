@@ -68,6 +68,7 @@ struct Light {
   volatile bool live = false, writing = false;  // live: ready for the writer task; writing: it is mid-write
   int8_t rssi = 0;
   int8_t bat = -1;  // battery %, from the standard Battery Service when the light has one; -1 = not reported
+  bool batTried = false;  // looked for the Battery Service on this connection (a minute after it came up)
   NimBLERemoteCharacteristic *batCh = nullptr;
   uint32_t lastTry = 0, lostAt = 0, tries = 0;
   String err;
@@ -205,8 +206,8 @@ static String lightsJson() {
     if (l->role.length()) o["role"] = l->role;
     if (l->tag.length()) o["tag"] = l->tag;
     if (l->ctl && l->rssi) o["rssi"] = l->rssi;
-    if (l->bat >= 0) o["bat"] = l->bat;
     else if (viaExt && l->viaRssi) o["rssi"] = l->viaRssi;
+    if (l->bat >= 0) o["bat"] = l->bat;
     if (!viaExt && l->err.length()) o["error"] = l->err;
     if (!viaExt && l->progress >= 0) o["progress"] = l->progress;
     JsonObject caps = o["caps"].to<JsonObject>();
@@ -557,7 +558,7 @@ static void absorbFound() {
       }
       continue;
     }
-    if (known) { if (!known->ctl && !known->via.length()) { Lock lk; known->lastTry = 0; known->tries = 0; } continue; }  // heard again: try now
+    if (known) continue;
     if (isExt) {
       if (f.neewer && !f.srNew && linked) {
         JsonDocument d; d["t"] = "found"; d["addr"] = f.addr; d["type"] = f.type; d["name"] = f.name; extSend(d);
@@ -790,9 +791,7 @@ static void probePrefix(Light *l) {
 // ---------- connecting ----------
 // A light that was switched off and on should be back within a couple of seconds: try every 1.5 s
 // for the first few minutes, then every 5 s (each try takes at most 3 s of radio time).
-// Build 40: 1.5 s for the first few tries, then every 6 s (build 39's 30 s was too slow to come back).
-// A light heard in a scan is tried straight away (absorbFound).
-static uint32_t retryWait(Light *l) { return l->tries < 6 ? 1500 : 6000; }
+static uint32_t retryWait(Light *l) { return l->tries < 120 ? 1500 : 5000; }
 
 static bool bleConnect(Light *l) {
   if (!l->client) {
@@ -1257,7 +1256,7 @@ void loop() {
     { Lock lk; if (i >= lights.size()) break; l = lights[i]; }
     if (l->forgotten) continue;
     if (l->ctl && l->client && !l->client->isConnected()) {
-      Lock lk; l->ctl = nullptr; l->batCh = nullptr; l->live = false; l->rssi = 0; l->err = "Reconnecting…"; l->lostAt = millis(); l->tries = 0; listDirty = true;
+      Lock lk; l->ctl = nullptr; l->batCh = nullptr; l->batTried = false; l->live = false; l->rssi = 0; l->err = "Reconnecting…"; l->lostAt = millis(); l->tries = 0; listDirty = true;
       hlog("Lost %s\n", l->name.c_str());
     }
     // Held by a range extender: it drives the light, this hub passes changes on.
@@ -1271,7 +1270,7 @@ void loop() {
       hlog("Connecting %s…\n", l->name.c_str());
       if (l->kind == Kind::SmallRig) connectSmallRig(l); else connectNeewer(l);
       listDirty = true;
-      if (l->ctl) { l->tries = 0; hlog("Connected %s\n", l->name.c_str()); findBattery(l); if (isExt) extReport(true); }
+      if (l->ctl) { l->tries = 0; hlog("Connected %s\n", l->name.c_str()); if (isExt) extReport(true); }
       l->lastTry = millis();
       listDirty = true;
       break;  // one blocking connect per loop pass, keeps the web side responsive
@@ -1287,12 +1286,10 @@ void loop() {
       if (r < 0 && abs(r - l->rssi) >= 4) { l->rssi = (int8_t)r; listDirty = true; }
     }
   }
-  // Battery level, once a minute, for lights that report it.
-  static uint32_t lastBat = 0;
-  if (millis() - lastBat > 60000) {
-    lastBat = millis();
-    for (auto *l : lights) if (l->live && l->batCh && l->client && l->client->isConnected()) readBattery(l);
-  }
+  // Battery probing (findBattery / readBattery) is switched off since build 41: Bluetooth traffic of
+  // its own alongside the writer task is a risk to connections, and no light has shown a Battery
+  // Service yet. Connecting is exactly as it was before build 36.
+  (void)findBattery; (void)readBattery;
   // A light that's been away a while may have come back at a new address: look around now and then.
   if (anyLost && !scanning && !studionet::hotspotBusy() && millis() - lastScan > 90000) startScan();
 
