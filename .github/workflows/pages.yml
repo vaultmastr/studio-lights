@@ -54,7 +54,7 @@ jobs:
           {
             "name": "Studio Lights hub",
             "version": "${GITHUB_SHA::7}",
-            "new_install_prompt_erase": true,
+            "new_install_prompt_erase": false,
             "builds": [{
               "chipFamily": "ESP32",
               "parts": [
