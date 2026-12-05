@@ -37,7 +37,7 @@ jobs:
           rm -rf /tmp/hubdata/firmware
           # Icons on the hub (192 KB filesystem): apple-touch-icon, favicon.svg and the manifest only.
           # icon-192/512, the maskable icon, the PNG favicons and the logo SVGs are Pages only; the hub's laptop header shows the typed name.
-          rm -f /tmp/hubdata/icon-192.png /tmp/hubdata/icon-512.png /tmp/hubdata/icon-maskable-512.png /tmp/hubdata/favicon-32.png /tmp/hubdata/favicon-16.png /tmp/hubdata/logo-on-*.svg /tmp/hubdata/install.html
+          rm -f /tmp/hubdata/icon-192.png /tmp/hubdata/icon-512.png /tmp/hubdata/icon-maskable-512.png /tmp/hubdata/favicon-32.png /tmp/hubdata/favicon-16.png /tmp/hubdata/logo-on-*.svg /tmp/hubdata/install.html /tmp/hubdata/esptool.js /tmp/hubdata/esptool-LICENSE.txt
           du -b --apparent-size /tmp/hubdata | tail -1
           for f in /tmp/hubdata/*.js /tmp/hubdata/*.css /tmp/hubdata/*.html /tmp/hubdata/*.svg /tmp/hubdata/*.webmanifest; do gzip -9 "$f"; done
           du -sh /tmp/hubdata
