@@ -970,7 +970,9 @@ static void runUpdate() {
   // Already on the newest build: say so instead of flashing the same thing again.
   if (studionet::appOk) {
     String v = latestVersion();
-    if (v.length() && v == FW_VERSION) { hlog("Update: already on %s\n", FW_VERSION); wsMsg("update", "Already up to date (" + v + ").", true); return; }
+    // Can't even read the version file: the Wi-Fi has no internet. Say so, touch nothing.
+    if (!v.length()) { wsMsg("update", "No internet on " + WiFi.SSID() + ". Hub > Find Wi-Fi networks, pick one with internet, then Update hub.", true); return; }
+    if (v == FW_VERSION) { hlog("Update: already on %s\n", FW_VERSION); wsMsg("update", "Already up to date (" + v + ").", true); return; }
   }
   hlog("Update: installing (heap %u, largest block %u)\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   wsMsg("update", "Updating. Lights pause for about a minute, then come back by themselves.");
