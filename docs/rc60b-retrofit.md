@@ -75,7 +75,9 @@ If the encoders turn out to be pulled up to the MCU's 3.3 V and active-low (by f
    GPIO2  <---------------------------------------------------------  CCT encoder B (sense)
    GND    ----------------------------------------------------------  light GND / encoder common
 ```
-Sense lines go direct if the light's pull-ups are 3.3 V, through a 10k/20k divider if 5 V. Avoid GPIO8 and GPIO9 on the C3 (boot strapping). The 74LVC07 runs from the ESP32's 3.3 V.
+**MOSFET option (the Amazon AU parts list):** skip the 74LVC07 and use one 2N7000 per output line instead: gate to the ESP32 pin, drain to the light's line, source to GND, and a 10k from gate to GND so it stays off while the ESP32 boots. Set `DRIVE_ACTIVE_HIGH true` in `config.h` (it is the default). With the 74LVC07, set it `false`. Use one method for all 7 lines, MODE included.
+
+Sense lines go direct if the light's pull-ups are 3.3 V, through a 10k/20k divider if 5 V (two 10k in series makes the 20k). Avoid GPIO8 and GPIO9 on the C3 (boot strapping). The 74LVC07 runs from the ESP32's 3.3 V.
 
 One requirement for wiring in parallel: at rest, on a detent, the encoder's A and B contacts must be **open** (lines read high). That is true of most 20-detent encoders. The node checks this at boot and prints a warning on the serial monitor if not.
 
