@@ -557,7 +557,7 @@ static void absorbFound() {
       }
       continue;
     }
-    if (known) continue;
+    if (known) { if (!known->ctl && !known->via.length()) { Lock lk; known->lastTry = 0; known->tries = 0; } continue; }  // heard again: try now
     if (isExt) {
       if (f.neewer && !f.srNew && linked) {
         JsonDocument d; d["t"] = "found"; d["addr"] = f.addr; d["type"] = f.type; d["name"] = f.name; extSend(d);
@@ -790,7 +790,9 @@ static void probePrefix(Light *l) {
 // ---------- connecting ----------
 // A light that was switched off and on should be back within a couple of seconds: try every 1.5 s
 // for the first few minutes, then every 5 s (each try takes at most 3 s of radio time).
-static uint32_t retryWait(Light *l) { return l->tries < 120 ? 1500 : 5000; }
+// A light that's switched off must not hog the radio: quick retries at first, then slower. Seen
+// advertising in a scan, it's tried straight away (absorbFound), so it still comes back at once.
+static uint32_t retryWait(Light *l) { return l->tries < 4 ? 1500 : l->tries < 12 ? 8000 : 30000; }
 
 static bool bleConnect(Light *l) {
   if (!l->client) {

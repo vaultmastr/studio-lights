@@ -12,7 +12,7 @@ const store = {
 /* ---------- screen state (what's on screen; light state lives in svc) ---------- */
 const S = {
   page: /[?&]setup\b/.test(location.search) ? 'hub' : 'lights', /* opened from the hub's hotspot sign-in: straight to Wi-Fi setup */ sel: null, sheet: false, theme: store.get('sl.theme', 'dark'), follow: store.get('sl.follow', false),
-  view: store.get('sl.view', 'grid'), reorder: false, naming: false, edit: null, confirm: false, nameSaved: false, flash: false, pick: null, passEdit: false,
+  view: store.get('sl.view', 'grid'), reorder: false, ren: null, del: null, naming: false, edit: null, confirm: false, nameSaved: false, flash: false, pick: null, passEdit: false,
 };
 const TAGS = [['#FF5A5F', 'Red'], ['#FF9F1C', 'Orange'], ['#FFE14D', 'Yellow'], ['#3DDC84', 'Green'], ['#2EC4B6', 'Teal'], ['#4D9BFF', 'Blue'], ['#B07CFF', 'Purple'], ['#FF7AC6', 'Pink']];
 const ROLES = svc.ROLES;
@@ -156,6 +156,16 @@ function mrow(l, i) {
   return `<div class="lrow glass" style="--tintc:${tintOf(l)};--tagb:${hexA(l.tag, 0.75)}">${orbOf(l, l.st.k === 'ok' && l.on)}<div class="mid"><span class="nm">${esc(l.name)}</span><span class="ln2"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${i + 1} of ${n}</span></div>`
     + `<button class="ctl mv" data-act="move" data-arg="${l.id}|-1" aria-label="Move ${esc(l.name)} up"${i === 0 ? ' disabled' : ''}>${I.up}</button><button class="ctl mv" data-act="move" data-arg="${l.id}|1" aria-label="Move ${esc(l.name)} down"${i === n - 1 ? ' disabled' : ''}>${I.down}</button></div>`;
 }
+// Edit mode, scenes: rename or delete each one, in place.
+function sceneEdit() {
+  const sc = svc.scenes();
+  if (!sc.length) return '';
+  return '<h2 class="lbl" style="padding:var(--space-6) var(--space-4) 0">Scenes</h2><div class="llist">' + sc.map((x, i) => {
+    if (S.ren === i) return `<div class="lrow glass scrow"><input class="field" id="sr" maxlength="18" aria-label="Scene name" value="${esc(x.name)}" enterkeyhint="done" style="flex:1;min-width:0;height:var(--size-touch-min);font-size:17px"><button class="pri sm" data-act="scRenSave">Save</button></div>`;
+    if (S.del === i) return `<div class="lrow glass scrow"><span class="nm" style="flex:1">Delete ${esc(x.name)}?</span><button class="sec sm" data-act="scKeep">Keep</button><button class="dng solid sm" data-act="scDelYes">Delete</button></div>`;
+    return `<div class="lrow glass scrow"><span class="nm" style="flex:1">${esc(x.name)}</span><button class="sec sm" data-act="scRen" data-arg="${i}">Rename</button><button class="dng sm" data-act="scDel" data-arg="${i}">Delete</button></div>`;
+  }).join('') + '</div>';
+}
 function vList(selId) {
   if (!LS.length) return banners() + empty();
   const grid = S.view !== 'list';
@@ -164,9 +174,9 @@ function vList(selId) {
   return banners() + '<div class="scroll bleed page lpage">' + strip()
     + `<section class="mrow glass"><button class="tx" data-act="openMaster" aria-label="All lights: colour and white for every light"><span class="lbl">Master</span><b>All<span class="mchip" data-bg="mswatch"></span>${I.chev}</b></button>`
     + `<div class="fader fill" data-f="master" data-p="master" tabindex="0" role="slider" aria-label="Master brightness"></div><span class="num" data-t="master"></span>${tog('toggleAll', '', svc.anyOn(), 'All lights on or off')}</section>`
-    + (S.reorder ? `<div class="row scn"><span class="lbl" style="flex:1">Move lights up or down</span><button class="pri" style="min-height:var(--size-control)" data-act="reorder">Done</button></div>`
-      + `<div class="llist">${LS.map((l, i) => mrow(l, i)).join('')}</div></div>`
-      : (plain ? `<div class="row scn">${chips()}${vseg}<button class="ib glass" data-act="reorder" aria-label="Reorder lights">${I.updown}</button></div>` : chips()))
+    + (S.reorder ? `<div class="row scn"><span class="lbl" style="flex:1">Light order</span><button class="pri" style="min-height:var(--size-control)" data-act="reorder">Done</button></div>`
+      + `<div class="llist">${LS.map((l, i) => mrow(l, i)).join('')}</div>` + sceneEdit() + '</div>'
+      : (plain ? `<div class="row scn">${chips()}${vseg}<button class="ib glass" data-act="reorder" aria-label="Edit light order and scenes">${I.gear}</button></div>` : chips()))
     + (S.reorder ? '' : grid ? `<div class="lgrid">${LS.map((l) => tile(l, l.id === selId)).join('')}</div>` : `<div class="llist">${LS.map((l) => lrow(l, l.id === selId)).join('')}</div>`)
     + (S.reorder ? '' : '</div>');
 }
@@ -394,7 +404,7 @@ function render() {
   if ((S.page === 'light' || S.page === 'lightset') && !cur()) S.page = 'lights';
   bind();
   const keep = {};
-  ['nm', 'sn', 'se', 'pw', 'ap'].forEach((id) => { const el = document.getElementById(id); if (el) keep[id] = [el.value, document.activeElement === el]; });
+  ['nm', 'sn', 'se', 'sr', 'pw', 'ap'].forEach((id) => { const el = document.getElementById(id); if (el) keep[id] = [el.value, document.activeElement === el]; });
   let h;
   if (isLap) {
     h = `<header class="hdr"><div class="tt"><h1>${svc.servedByHub ? 'Studio Lights' : `<img class="logo" src="logo-on-${S.theme === 'light' || S.theme === 'day' ? 'light' : 'dark'}.svg" alt="Studio Lights">`}</h1><span class="sub">${subLine()}${svc.live ? ' · ' + esc(svc.live) + ' is live' : ''}</span></div>${ctrlSeg()}${tabs('')}<button class="tb glass" data-act="addOpen" style="display:flex;align-items:center;gap:var(--space-8)">${I.plus}Add light</button></header><div class="split">`;
@@ -450,14 +460,18 @@ const A = {
   sceneGo(i) { svc.applyScene(+i); },
   sceneStart() { S.naming = true; S.edit = null; setTimeout(() => document.getElementById('sn')?.focus(), 0); },
   sceneCancel() { S.naming = false; },
-  sceneSave() { svc.saveScene(val('sn')); S.naming = false; },
+  sceneSave() { const n = val('sn'); if (n) svc.saveScene(n); S.naming = false; },
   sceneDone() { S.edit = null; },
   sceneRename() { svc.renameScene(S.edit, val('se')); S.edit = null; },
   sceneUpdate() { svc.updateScene(S.edit); S.edit = null; },
   sceneDelete() { svc.deleteScene(S.edit); S.edit = null; },
   theme(t) { S.theme = t; persist(); },
   view(v) { S.view = v === 'list' ? 'list' : 'grid'; persist(); },
-  reorder() { S.reorder = !S.reorder; S.naming = false; S.edit = null; },
+  reorder() { S.reorder = !S.reorder; S.naming = false; S.edit = null; S.ren = null; S.del = null; },
+  scRen(i) { S.ren = +i; S.del = null; setTimeout(() => document.getElementById('sr')?.focus(), 0); },
+  scRenSave() { const n = val('sr'); if (n && S.ren != null) svc.renameScene(S.ren, n); S.ren = null; },
+  scDel(i) { S.del = +i; S.ren = null; }, scKeep() { S.del = null; },
+  scDelYes() { if (S.del != null) svc.deleteScene(S.del); S.del = null; },
   move(a) { const [id, d] = a.split('|'); svc.moveLight(id, +d); },
   follow() { S.follow = !S.follow; persist(); if (S.follow) applySystem(); },
   demo() { svc.startDemo(); S.page = 'lights'; }, demoOff() { svc.stopDemo(); },
@@ -495,6 +509,7 @@ app.addEventListener('keydown', (e) => {
   if (enter && e.target.id === 'sn') { A.sceneSave(); render(); }
   if (enter && e.target.id === 'nm') { A.saveName(); render(); }
   if (enter && e.target.id === 'se') { A.sceneRename(); render(); }
+  if (enter && e.target.id === 'sr') { A.scRenSave(); render(); }
   if (enter && e.target.id === 'pw') { A.netJoin(); render(); }
   if (enter && e.target.id === 'ap') { A.apSave(); render(); }
   const f = e.target.closest?.('.fader'); if (!f) return;
