@@ -133,7 +133,7 @@ function chips() {
   if (S.naming) return '<div class="row" style="flex:none;height:var(--size-control)"><input class="field" id="sn" maxlength="18" placeholder="Scene name" aria-label="Scene name" enterkeyhint="done" style="flex:1;height:var(--size-control);font-size:17px"><button class="pri" style="min-height:var(--size-control)" data-act="sceneSave">Save</button><button class="sec" style="min-height:var(--size-control)" data-act="sceneCancel">Cancel</button></div>';
   if (S.edit != null && sc[S.edit]) return `<section class="panel glass" style="flex:none"><div class="row"><input class="field" id="se" maxlength="18" aria-label="Scene name" value="${esc(sc[S.edit].name)}" style="flex:1;height:var(--size-control);font-size:17px"><button class="sec" style="min-height:var(--size-control)" data-act="sceneDone">Done</button></div>`
     + '<div class="grid" style="grid-template-columns:repeat(3,1fr)"><button class="sec" style="min-height:var(--size-control);font-size:15px;padding:0 var(--space-6)" data-act="sceneRename">Rename</button><button class="sec" style="min-height:var(--size-control);font-size:15px;padding:0 var(--space-6)" data-act="sceneUpdate">Update</button><button class="dng" style="min-height:var(--size-control);font-size:15px" data-act="sceneDelete">Delete</button></div></section>';
-  return `<div class="chips" aria-label="Scenes"><button class="chip add" data-act="sceneStart">${I.plus}Save scene</button>${sc.map((s, i) => { const live = s.name === svc.live; return `<button class="chip glass${live ? ' live' : ''}" data-scene="${i}" data-act="sceneGo" data-arg="${i}" aria-pressed="${live}">${live ? '<i class="dot"></i>' : ''}${esc(s.name)}</button>`; }).join('')}</div>`;
+  return `<div class="chips" aria-label="Scenes"><button class="chip add" data-act="sceneStart">${I.plus}Save scene</button>${sc.map((s, i) => { const live = s.name === svc.live; return `<button class="chip glass${live ? ' live' : ''}" data-scene="${i}" data-act="${live ? 'sceneOpen' : 'sceneGo'}" data-arg="${i}" aria-pressed="${live}">${live ? '<i class="dot"></i>' : ''}${esc(s.name)}</button>`; }).join('')}</div>`;
 }
 function banners() {
   let h = '';
@@ -176,7 +176,7 @@ function vList(selId) {
     + `<div class="fader fill" data-f="master" data-p="master" tabindex="0" role="slider" aria-label="Master brightness"></div><span class="num" data-t="master"></span>${tog('toggleAll', '', svc.anyOn(), 'All lights on or off')}</section>`
     + (S.reorder ? `<div class="row scn"><span class="lbl" style="flex:1">Light order</span><button class="pri" style="min-height:var(--size-control)" data-act="reorder">Done</button></div>`
       + `<div class="llist">${LS.map((l, i) => mrow(l, i)).join('')}</div>` + sceneEdit() + '</div>'
-      : (plain ? `<div class="row scn">${chips()}${vseg}<button class="ib glass" data-act="reorder" aria-label="Edit light order and scenes">${I.gear}</button></div>` : chips()))
+      : chips() + `<div class="row tools"><span class="lbl" style="flex:1">${LS.length} light${LS.length === 1 ? '' : 's'}</span><button class="sec ed" data-act="reorder" aria-label="Edit light order and scenes">Edit</button>${vseg}</div>`)
     + (S.reorder ? '' : grid ? `<div class="lgrid">${LS.map((l) => tile(l, l.id === selId)).join('')}</div>` : `<div class="llist">${LS.map((l) => lrow(l, l.id === selId)).join('')}</div>`)
     + (S.reorder ? '' : '</div>');
 }
@@ -462,6 +462,7 @@ const A = {
   sceneCancel() { S.naming = false; },
   sceneSave() { const n = val('sn'); if (n) svc.saveScene(n); S.naming = false; },
   sceneDone() { S.edit = null; },
+  sceneOpen(i) { S.edit = +i; S.naming = false; },  // tapping the live scene again: rename, update or delete it
   sceneRename() { svc.renameScene(S.edit, val('se')); S.edit = null; },
   sceneUpdate() { svc.updateScene(S.edit); S.edit = null; },
   sceneDelete() { svc.deleteScene(S.edit); S.edit = null; },
