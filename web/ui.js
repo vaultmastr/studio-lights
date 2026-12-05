@@ -12,7 +12,7 @@ const store = {
 /* ---------- screen state (what's on screen; light state lives in svc) ---------- */
 const S = {
   page: /[?&]setup\b/.test(location.search) ? 'hub' : 'lights', /* opened from the hub's hotspot sign-in: straight to Wi-Fi setup */ sel: null, sheet: false, theme: store.get('sl.theme', 'dark'), follow: store.get('sl.follow', false),
-  view: store.get('sl.view', 'grid'), naming: false, edit: null, confirm: false, nameSaved: false, flash: false, pick: null, passEdit: false,
+  view: store.get('sl.view', 'grid'), reorder: false, naming: false, edit: null, confirm: false, nameSaved: false, flash: false, pick: null, passEdit: false,
 };
 const TAGS = [['#FF5A5F', 'Red'], ['#FF9F1C', 'Orange'], ['#FFE14D', 'Yellow'], ['#3DDC84', 'Green'], ['#2EC4B6', 'Teal'], ['#4D9BFF', 'Blue'], ['#B07CFF', 'Purple'], ['#FF7AC6', 'Pink']];
 const ROLES = svc.ROLES;
@@ -77,6 +77,8 @@ const I = {
   cube: svg('<rect x="5" y="3" width="12" height="16" rx="2"/><circle cx="11" cy="11" r="3"/>', 26),
   chip: svg('<rect x="6" y="6" width="10" height="10" rx="1.5"/><path d="M9 2.5V6M13 2.5V6M9 16v3.5M13 16v3.5M2.5 9H6M2.5 13H6M16 9h3.5M16 13h3.5"/>', 26),
   fx: svg('<path d="M12 2.5L5 12.5h5.5l-1 7 7-10h-5.5z"/>'),
+  updown: svg('<path d="M7 9V3M4 6l3-3 3 3M15 13v6M12 16l3 3 3-3"/>'),
+  up: svg('<path d="M4 14l7-7 7 7"/>'), down: svg('<path d="M4 8l7 7 7-7"/>'),
   list: svg('<path d="M3 5h16M3 11h16M3 17h16"/>'),
   plug: svg('<path d="M8 3v4M14 3v4M5.5 7h11v3a5.5 5.5 0 0 1-11 0zM11 15.5V19"/>', 16),
   lock: svg('<rect x="5" y="10" width="12" height="8" rx="2"/><path d="M8 10V7.5a3 3 0 0 1 6 0V10"/>', 18),
@@ -148,6 +150,12 @@ function empty() {
     + `<p style="font-size:16px;line-height:22px;color:var(--text-muted)">${hubMode ? (svc.hub().present ? 'Switch your lights on, then let the hub look for them.' : 'Join the hub’s StudioLights Wi-Fi (abcd1234), then open 192.168.4.1.') : 'Switch a light on, then add it. Or try every screen with pretend lights.'}</p>`
     + `<button class="pri" style="align-self:stretch" data-act="${hubMode && svc.hub().present ? 'look' : 'addOpen'}">${hubMode && svc.hub().present ? 'Look for lights' : 'Add light'}</button><button class="sec" style="align-self:stretch" data-act="demo">Try the demo</button></section>`;
 }
+// One light in Reorder mode: who it is, and buttons to move it.
+function mrow(l, i) {
+  const n = LS.length;
+  return `<div class="lrow glass" style="--tintc:${tintOf(l)};--tagb:${hexA(l.tag, 0.75)}">${orbOf(l, l.st.k === 'ok' && l.on)}<div class="mid"><span class="nm">${esc(l.name)}</span><span class="ln2"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${i + 1} of ${n}</span></div>`
+    + `<button class="ctl mv" data-act="move" data-arg="${l.id}|-1" aria-label="Move ${esc(l.name)} up"${i === 0 ? ' disabled' : ''}>${I.up}</button><button class="ctl mv" data-act="move" data-arg="${l.id}|1" aria-label="Move ${esc(l.name)} down"${i === n - 1 ? ' disabled' : ''}>${I.down}</button></div>`;
+}
 function vList(selId) {
   if (!LS.length) return banners() + empty();
   const grid = S.view !== 'list';
@@ -156,9 +164,11 @@ function vList(selId) {
   return banners() + '<div class="scroll bleed page lpage">' + strip()
     + `<section class="mrow glass"><button class="tx" data-act="openMaster" aria-label="All lights: colour and white for every light"><span class="lbl">Master</span><b>All<span class="mchip" data-bg="mswatch"></span>${I.chev}</b></button>`
     + `<div class="fader fill" data-f="master" data-p="master" tabindex="0" role="slider" aria-label="Master brightness"></div><span class="num" data-t="master"></span>${tog('toggleAll', '', svc.anyOn(), 'All lights on or off')}</section>`
-    + (plain ? `<div class="row scn">${chips()}${vseg}</div>` : chips())
-    + (grid ? `<div class="lgrid">${LS.map((l) => tile(l, l.id === selId)).join('')}</div>` : `<div class="llist">${LS.map((l) => lrow(l, l.id === selId)).join('')}</div>`)
-    + '</div>';
+    + (S.reorder ? `<div class="row scn"><span class="lbl" style="flex:1">Move lights up or down</span><button class="pri" style="min-height:var(--size-control)" data-act="reorder">Done</button></div>`
+      + `<div class="llist">${LS.map((l, i) => mrow(l, i)).join('')}</div></div>`
+      : (plain ? `<div class="row scn">${chips()}${vseg}<button class="ib glass" data-act="reorder" aria-label="Reorder lights">${I.updown}</button></div>` : chips()))
+    + (S.reorder ? '' : grid ? `<div class="lgrid">${LS.map((l) => tile(l, l.id === selId)).join('')}</div>` : `<div class="llist">${LS.map((l) => lrow(l, l.id === selId)).join('')}</div>`)
+    + (S.reorder ? '' : '</div>');
 }
 const subLine = () => `${okCount()} of ${LS.length} connected${svc.demo ? ' · demo' : ''}`;
 function vLights() {
@@ -447,6 +457,8 @@ const A = {
   sceneDelete() { svc.deleteScene(S.edit); S.edit = null; },
   theme(t) { S.theme = t; persist(); },
   view(v) { S.view = v === 'list' ? 'list' : 'grid'; persist(); },
+  reorder() { S.reorder = !S.reorder; S.naming = false; S.edit = null; },
+  move(a) { const [id, d] = a.split('|'); svc.moveLight(id, +d); },
   follow() { S.follow = !S.follow; persist(); if (S.follow) applySystem(); },
   demo() { svc.startDemo(); S.page = 'lights'; }, demoOff() { svc.stopDemo(); },
   findNets() { S.pick = null; svc.findNets(); },
