@@ -99,7 +99,7 @@ static bool linked = false;  // extender: linked to the main hub
 static void extSend(const JsonDocument &d);
 static volatile bool listDirty = true, saveDirty = false, scanning = false, scanRequested = false, updateRequested = false;
 static uint32_t saveAt = 0, lastScan = 0;
-struct Found { std::string addr; uint8_t type; std::string name; bool neewer, srNew, srProxy; std::string svcData; };
+struct Found { std::string addr; uint8_t type; std::string name; bool neewer, srNew, srProxy; std::string svcData; bool passive = false; };
 static std::vector<Found> found;  // filled by scan callback, consumed in loop
 static mesh::Net net;
 static uint32_t seqSaved = 0;
@@ -480,6 +480,7 @@ static void waitMs(uint32_t ms) { uint32_t until = millis() + ms; while ((int32_
 static void setStep(Light *l, const String &msg, float prog) { { Lock lk; l->err = msg; l->progress = prog; } listDirty = true; pump(); }
 
 // ---------- BLE scan ----------
+static bool bgScan = false;  // the current scan is a short passive listen (no names, no new lights)
 static const NimBLEUUID UUID_PROV((uint16_t)0x1827), UUID_PROXY((uint16_t)0x1828);
 class ScanCB : public NimBLEAdvertisedDeviceCallbacks {
   void onResult(NimBLEAdvertisedDevice *d) override {
@@ -490,8 +491,9 @@ class ScanCB : public NimBLEAdvertisedDeviceCallbacks {
     f.srProxy = d->isAdvertisingService(UUID_PROXY);
     if (f.srProxy) f.svcData = d->getServiceData(UUID_PROXY);
     if (!f.neewer && !f.srNew && !f.srProxy) return;
+    f.passive = bgScan;
     Lock lk;
-    for (auto &x : found) if (x.addr == f.addr) { x = f; return; }
+    for (auto &x : found) if (x.addr == f.addr) { if (f.name.empty()) f.name = x.name; x = f; return; }
     found.push_back(f);
   }
 };
@@ -500,7 +502,6 @@ static void onScanEnd(NimBLEScanResults) { scanning = false; }
 
 // bg: a short, light listen for lights that went away (switched off), so they're reconnected the moment
 // they advertise instead of the hub blindly retrying them and holding up everything else.
-static bool bgScan = false;
 static void startScan(bool bg = false) {
   if (scanning) return;
   scanning = true; bgScan = bg; lastScan = millis();
@@ -573,7 +574,20 @@ static void absorbFound() {
       }
       continue;
     }
-    if (known) { if (!known->ctl) known->heard = true; continue; }
+    if (known) {
+      if (!known->ctl) known->heard = true;
+      // Added without its name (seen first by a passive listen): take the name and model now.
+      if (known->kind == Kind::Neewer && known->bleName.isEmpty() && !f.name.empty()) {
+        Lock lk; String n = S(f.name);
+        uint8_t mac[6]; memcpy(mac, known->cfg.mac, 6);
+        known->bleName = n; known->cfg = guessNeewer(n); memcpy(known->cfg.mac, mac, 6);
+        if (known->name == known->id) known->name = n;
+        known->dirty = true; known->powerDirty = true; listDirty = true; markSave();
+        hlog("%s identified as %s\n", known->id.c_str(), profileName(known->cfg.profile));
+      }
+      continue;
+    }
+    if (f.passive) continue;  // new lights only from a full scan, where the light's name (and model) is known
     if (isExt) {
       if (f.neewer && !f.srNew && linked) {
         JsonDocument d; d["t"] = "found"; d["addr"] = f.addr; d["type"] = f.type; d["name"] = f.name; extSend(d);
