@@ -1072,8 +1072,16 @@ static void runUpdate() {
   wsMsg("update", "Updating. Lights pause for about a minute, then come back by themselves.");
   NimBLEDevice::getScan()->stop();
   for (auto *l : lights) l->live = false;
-  for (auto *l : lights) { while (l->writing) delay(2); if (l->client && l->client->isConnected()) l->client->disconnect(); }
-  saveLights(); prefs.putUInt("seq", net.seq + 1); waitMs(300);
+  // Free the Bluetooth links' memory: a secure download needs a big free block, and 8+ light
+  // links left too little (7 Dec: "Update failed (app files)" with a 34 KB largest block).
+  for (auto *l : lights) {
+    while (l->writing) delay(2);
+    Lock lk;
+    if (l->client) { if (l->client->isConnected()) l->client->disconnect(); NimBLEDevice::deleteClient(l->client); l->client = nullptr; }
+    l->ctl = nullptr; l->batCh = nullptr; l->live = false;
+  }
+  saveLights(); prefs.putUInt("seq", net.seq + 1); waitMs(600);
+  hlog("Update: memory after letting go of lights: heap %u, largest block %u\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   WiFiClientSecure client; client.setInsecure(); client.setTimeout(30);
   httpUpdate.rebootOnUpdate(false);
   // Progress for the app's Update button: app files are the first 30%, the hub itself the rest.
@@ -1085,12 +1093,25 @@ static void runUpdate() {
     if (pct >= lastPct + 4 || pct == 100) { lastPct = pct; ws.textAll("{\"t\":\"update\",\"pct\":" + String(min(pct, 99)) + "}"); }
   });
   LittleFS.end();  // the app files are being replaced
-  t_httpUpdate_return r = httpUpdate.updateSpiffs(client, String(OTA_BASE) + "littlefs.bin");
-  if (r == HTTP_UPDATE_FAILED) { LittleFS.begin(true); studionet::checkApp(); hlog("Update failed (app files): %s\n", httpUpdate.getLastErrorString().c_str()); wsMsg("update", "Update failed (app files): " + httpUpdate.getLastErrorString() + ". The hub tries again by itself.", true); return; }
+  t_httpUpdate_return r = HTTP_UPDATE_FAILED;
+  for (int a = 0; a < 3 && r == HTTP_UPDATE_FAILED; a++) {  // a dropped download is tried again before giving up
+    if (a) { hlog("Update: app files try %d failed (%d %s), again\n", a, httpUpdate.getLastError(), httpUpdate.getLastErrorString().c_str()); client.stop(); waitMs(1500); }
+    r = httpUpdate.updateSpiffs(client, String(OTA_BASE) + "littlefs.bin");
+  }
+  if (r == HTTP_UPDATE_FAILED) {
+    LittleFS.begin(true); studionet::checkApp();
+    hlog("Update failed (app files): %d %s (heap %u, largest %u)\n", httpUpdate.getLastError(), httpUpdate.getLastErrorString().c_str(), ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+    // A restart clears memory, and the lights come back by themselves; the next try then has room.
+    wsMsg("update", "Update didn't download. The hub restarts and tries again by itself.", true); waitMs(800); ESP.restart();
+  }
   LittleFS.begin(true); studionet::checkApp();
   wsMsg("update", "App updated. Now the hub itself…");
   phaseBase = 30; phaseSpan = 70;
-  r = httpUpdate.update(client, String(OTA_BASE) + "firmware.bin");
+  r = HTTP_UPDATE_FAILED;
+  for (int a = 0; a < 3 && r == HTTP_UPDATE_FAILED; a++) {
+    if (a) { hlog("Update: hub try %d failed (%d %s), again\n", a, httpUpdate.getLastError(), httpUpdate.getLastErrorString().c_str()); client.stop(); waitMs(1500); }
+    r = httpUpdate.update(client, String(OTA_BASE) + "firmware.bin");
+  }
   if (r == HTTP_UPDATE_OK) { wsMsg("update", "Done. The hub is restarting. Reopen the app in 20 seconds.", true); waitMs(800); ESP.restart(); }
   if (!studionet::appOk) { wsMsg("update", "Restarting.", true); waitMs(500); ESP.restart(); }
   hlog("Update failed (hub): %s\n", httpUpdate.getLastErrorString().c_str());
