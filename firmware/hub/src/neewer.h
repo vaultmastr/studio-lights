@@ -5,6 +5,7 @@
 
 static const char *NEEWER_SVC = "69400001-b5a3-f393-e0a9-e50e24dcca99";
 static const char *NEEWER_CTL = "69400002-b5a3-f393-e0a9-e50e24dcca99";
+static const char *NEEWER_NTF = "69400003-b5a3-f393-e0a9-e50e24dcca99";  // the light's replies
 
 enum class Profile : uint8_t { Classic, ClassicShort, CctOnly, Infinity };
 

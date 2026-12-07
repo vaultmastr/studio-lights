@@ -274,8 +274,11 @@ inline void begin(const char *defaultHost, bool alwaysAp) {
     esp_coex_preference_set(ESP_COEX_PREFER_WIFI);  // Wi-Fi wins radio time over Bluetooth
     esp_wifi_set_event_mask(WIFI_EVENT_MASK_NONE);    // deliver probe requests so we see a phone coming
     WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) {
-      // A phone already on the hotspot (or just probing around) doesn't need Bluetooth to wait.
-      wifi_sta_list_t l; if (esp_wifi_ap_get_sta_list(&l) == ESP_OK) for (int i = 0; i < l.num; i++) if (!memcmp(l.sta[i].mac, info.wifi_ap_probereqrecved.mac, 6)) return;
+      // Only a phone that is close and about to join matters. On a set, every phone around probes
+      // all the time: reacting to those held Bluetooth off most of the time and lights wouldn't join.
+      // So: ignore probes once any phone is on the hotspot (that's the user), and far-away phones.
+      if (WiFi.softAPgetStationNum() > 0) return;
+      if (info.wifi_ap_probereqrecved.rssi < -60) return;
       phoneKnocking(3000);
     }, ARDUINO_EVENT_WIFI_AP_PROBEREQRECVED);
     WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t) { phoneKnocking(8000); apJoinUntil = (millis() + 8000) | 1; }, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
