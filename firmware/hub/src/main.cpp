@@ -1081,7 +1081,13 @@ static void runUpdate() {
     l->ctl = nullptr; l->batCh = nullptr; l->live = false;
   }
   saveLights(); prefs.putUInt("seq", net.seq + 1); waitMs(600);
-  hlog("Update: memory after letting go of lights: heap %u, largest block %u\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+  // Letting go of the lights isn't enough: Bluetooth's own memory is reserved for 9 links whether or
+  // not any is open, and a secure download needs more than what's left (7 Dec: largest free block
+  // 34 KB even with every light switched off, "Update failed (app files)" every time). Bluetooth is
+  // switched off for the download; the hub restarts afterwards whatever happens, which brings it back.
+  NimBLEDevice::deinit(true);
+  waitMs(300);
+  hlog("Update: Bluetooth off for the download: heap %u, largest block %u\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   WiFiClientSecure client; client.setInsecure(); client.setTimeout(30);
   httpUpdate.rebootOnUpdate(false);
   // Progress for the app's Update button: app files are the first 30%, the hub itself the rest.
@@ -1113,9 +1119,9 @@ static void runUpdate() {
     r = httpUpdate.update(client, String(OTA_BASE) + "firmware.bin");
   }
   if (r == HTTP_UPDATE_OK) { wsMsg("update", "Done. The hub is restarting. Reopen the app in 20 seconds.", true); waitMs(800); ESP.restart(); }
-  if (!studionet::appOk) { wsMsg("update", "Restarting.", true); waitMs(500); ESP.restart(); }
-  hlog("Update failed (hub): %s\n", httpUpdate.getLastErrorString().c_str());
-  wsMsg("update", r == HTTP_UPDATE_NO_UPDATES ? "Already up to date." : "Update failed: " + httpUpdate.getLastErrorString() + ". The hub tries again by itself.", true);
+  hlog("Update failed (hub): %d %s\n", httpUpdate.getLastError(), httpUpdate.getLastErrorString().c_str());
+  wsMsg("update", r == HTTP_UPDATE_NO_UPDATES ? "Already up to date. Restarting." : "Update didn't finish. The hub restarts and tries again by itself.", true);
+  waitMs(800); ESP.restart();  // Bluetooth is off for the download: a restart brings the lights back
 }
 
 
