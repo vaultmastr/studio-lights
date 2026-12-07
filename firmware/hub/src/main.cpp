@@ -69,7 +69,9 @@ struct Light {
   int8_t rssi = 0;
   int8_t bat = -1;  // battery %, from the standard Battery Service when the light has one; -1 = not reported
   bool batTried = false;
-  bool heard = false;  // seen advertising since the last connect attempt: try it now  // looked for the Battery Service on this connection (a minute after it came up)
+  bool heard = false;  // seen advertising since the last connect attempt: try it now
+  bool fresh = false;  // just found by Look for lights: flash it when it first connects, so you see which one it is
+  uint8_t blink = 0; uint32_t blinkAt = 0;  // identify: steps left of a flash, and when the next one is due
   NimBLERemoteCharacteristic *batCh = nullptr;
   uint32_t lastTry = 0, lostAt = 0, tries = 0;
   String err;
@@ -256,6 +258,17 @@ static Light *addLight(Kind kind, const String &addr, uint8_t type, const String
   lights.push_back(l);
   return l;
 }
+// Luke's TL wands are confirmed to take the short command (NeewerLite agrees). A test once left a
+// TL21C on another command type, so it connected but ignored every slider. Known models always get
+// their right command type back.
+static void pinProfile(Light *l) {
+  String n = l->bleName; n.toUpperCase();
+  if (n.indexOf("TL21C") < 0 && n.indexOf("TL97C") < 0 && n.indexOf("TL90C") < 0) return;
+  NeewerCfg g = guessNeewer(l->bleName);
+  if (l->cfg.profile == g.profile) return;
+  hlog("%s: command type %s -> %s (right one for this model)\n", l->name.c_str(), profileName(l->cfg.profile), profileName(g.profile));
+  l->cfg.profile = g.profile;
+}
 static void loadLights() {
   if (isExt) return;
   JsonDocument doc;
@@ -270,7 +283,10 @@ static void loadLights() {
     if (sr) {
       l->unicast = o["u"] | 0; l->elems = o["e"] | 1; l->elem = o["el"] | 0;
       l->devKey = mesh::unhex(o["dk"] | ""); l->configured = o["c"] | false; l->prefix = o["p"] | -1; l->unprovisioned = o["new"] | false;
-    } else cfgFromJson(l->cfg, o["cfg"]);
+    } else {
+      cfgFromJson(l->cfg, o["cfg"]);
+      pinProfile(l);
+    }
   }
   hlog("Loaded %u lights\n", (unsigned)lights.size());
 }
@@ -445,6 +461,9 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
       if (!m["cfg"].is<JsonObject>() && !m["name"].is<const char *>()) { listDirty = true; markSave(); return; }  // looks only: no need to re-send to the light
       if (m["cfg"].is<JsonObject>() && l->kind == Kind::Neewer) cfgFromJson(l->cfg, m["cfg"]);
       l->dirty = true; l->powerDirty = true; listDirty = true;
+    } else if (t == "identify") {
+      l->blink = 6; l->blinkAt = millis();
+      return;
     } else if (t == "forget") {
       l->forgotten = true;  // removed by loop(), which owns the BLE client
       l = nullptr; listDirty = true;
@@ -481,6 +500,7 @@ static void setStep(Light *l, const String &msg, float prog) { { Lock lk; l->err
 
 // ---------- BLE scan ----------
 static bool bgScan = false;  // the current scan is a short passive listen (no names, no new lights)
+static bool heardLost = false;  // a light we're missing just advertised: stop listening and connect it now
 static const NimBLEUUID UUID_PROV((uint16_t)0x1827), UUID_PROXY((uint16_t)0x1828);
 class ScanCB : public NimBLEAdvertisedDeviceCallbacks {
   void onResult(NimBLEAdvertisedDevice *d) override {
@@ -564,7 +584,7 @@ static void absorbFound() {
         // SmallRig light that's been unreachable longest (the only one, in practice).
         for (auto *l : lights) if (l->kind == Kind::SmallRig && !l->ctl && l->unicast) { owner = l; break; }
       }
-      { Light *o = owner ? owner : known; if (o && !o->ctl) o->heard = true; }
+      { Light *o = owner ? owner : known; if (o && !o->ctl) { o->heard = true; heardLost = true; } }
       if (owner && !owner->ctl && !owner->addr.equalsIgnoreCase(addr)) {
         Lock lk;
         hlog("%s moved to %s\n", owner->name.c_str(), addr.c_str());
@@ -575,12 +595,12 @@ static void absorbFound() {
       continue;
     }
     if (known) {
-      if (!known->ctl) known->heard = true;
+      if (!known->ctl) { known->heard = true; heardLost = true; }
       // Added without its name (seen first by a passive listen): take the name and model now.
       if (known->kind == Kind::Neewer && known->bleName.isEmpty() && !f.name.empty()) {
         Lock lk; String n = S(f.name);
         uint8_t mac[6]; memcpy(mac, known->cfg.mac, 6);
-        known->bleName = n; known->cfg = guessNeewer(n); memcpy(known->cfg.mac, mac, 6);
+        known->bleName = n; known->cfg = guessNeewer(n); memcpy(known->cfg.mac, mac, 6); pinProfile(known);
         if (known->name == known->id) known->name = n;
         known->dirty = true; known->powerDirty = true; listDirty = true; markSave();
         hlog("%s identified as %s\n", known->id.c_str(), profileName(known->cfg.profile));
@@ -597,11 +617,12 @@ static void absorbFound() {
     Lock lk;
     if (f.srNew) {
       Light *l = addLight(Kind::SmallRig, addr, f.type, S(f.name));
-      l->unprovisioned = true; pairedNew = true;
+      l->unprovisioned = true; pairedNew = true; l->fresh = true;
       if (!f.name.size() || f.name == "") l->name = "SmallRig";
       hlog("New SmallRig %s (%s)\n", l->name.c_str(), l->addr.c_str());
     } else if (f.neewer) {
       Light *l = addLight(Kind::Neewer, addr, f.type, S(f.name));
+      l->fresh = true;
       hlog("New Neewer %s (%s) -> %s\n", l->name.c_str(), l->addr.c_str(), profileName(l->cfg.profile));
     }
     added = true;
@@ -858,6 +879,22 @@ static void connectNeewer(Light *l) {
   NimBLERemoteService *svc = l->client->getService(NEEWER_SVC);
   NimBLERemoteCharacteristic *ch = svc ? svc->getCharacteristic(NEEWER_CTL) : nullptr;
   if (!ch) { l->err = "Connected, but it doesn't have the Neewer control service"; l->client->disconnect(); return; }
+  // Do what Neewer's own app does on connect: switch on the light's replies, then ask for its status.
+  // Some Neewer firmware ignores commands until a controller has done this.
+  if (NimBLERemoteCharacteristic *nt = svc->getCharacteristic(NEEWER_NTF)) {
+    if (nt->canNotify()) {
+      String nm = l->name;
+      bool sub = nt->subscribe(true, [nm](NimBLERemoteCharacteristic *, uint8_t *d, size_t n, bool) {
+        static uint8_t shown = 0;
+        if (shown >= 20) return;
+        shown++;
+        char hex[3 * 12 + 1] = ""; for (size_t i = 0; i < n && i < 12; i++) sprintf(hex + 3 * i, "%02x ", d[i]);
+        hlog("%s says: %s\n", nm.c_str(), hex);
+      });
+      if (!sub) hlog("%s: couldn't switch on its replies\n", l->name.c_str());
+    }
+  }
+  { static const uint8_t ask[] = {0x78, 0x84, 0x00, 0xFC}; ch->writeValue(ask, sizeof ask, !ch->canWriteNoResponse()); }
   Lock lk;
   l->ctl = ch; l->err = ""; l->dirty = true; l->powerDirty = true; l->live = true;  // push our state on (re)connect
 }
@@ -943,6 +980,33 @@ static void writeState(Light *l) {
   }
 }
 
+// Identify: flash the light full / off three times, then put its own setting back.
+static const uint32_t BLINK_MS = 380;
+static void blinkStep(Light *l) {
+  bool hi; int k;
+  NimBLERemoteCharacteristic *ch;
+  {
+    Lock lk;
+    if (!l->blink || (int32_t)(millis() - l->blinkAt) < 0) return;
+    hi = (l->blink % 2) == 0; k = l->st.cct; ch = l->ctl;
+    l->blink--; l->blinkAt = millis() + BLINK_MS;
+    if (!l->blink) { l->dirty = true; l->powerDirty = true; }  // done: back to how it was
+  }
+  if (!ch) return;
+  if (l->kind == Kind::SmallRig) {
+    const Bytes &pre = mesh::PREFIXES[l->prefix > 0 ? 1 : 0];
+    srSendAccess(l, l->elem, mesh::cat({pre, mesh::lqPower(true)}), false);
+    srSendAccess(l, l->elem, mesh::cat({pre, mesh::lqCct(k, hi ? 100 : 0, 0)}), false);
+    return;
+  }
+  std::vector<Packet> pkts = neewerPower(l->cfg, true);
+  auto c = neewerCct(l->cfg, hi ? 100 : 0, k, 0);
+  pkts.insert(pkts.end(), c.begin(), c.end());
+  bool noRsp = ch->canWriteNoResponse();
+  for (auto &p : pkts) { ch->writeValue(p.data(), p.size(), !noRsp); delay(WRITE_GAP_MS); }
+}
+static void identify(Light *l) { Lock lk; l->blink = 6; l->blinkAt = millis(); }
+
 // Writes run in their own task, so a slow connect or a scan in loop() never holds up a slider.
 static void writerTask(void *) {
   for (;;) {
@@ -953,10 +1017,11 @@ static void writerTask(void *) {
         Lock lk;
         if (i >= lights.size()) break;
         l = lights[i];
-        if (l->forgotten || !l->live || !l->ctl || !l->dirty) continue;
+        if (l->forgotten || !l->live || !l->ctl || (!l->dirty && !l->blink)) continue;
         l->writing = true;
       }
-      writeState(l);
+      if (l->blink) blinkStep(l);  // a flash in progress: the light's own setting waits until it ends
+      else writeState(l);
       l->writing = false;
       any = true;
     }
@@ -1280,13 +1345,19 @@ void loop() {
   else autoUpdate();
   // Look for lights during a background listen: stop it and do the full scan now.
   if (scanRequested && scanning && bgScan) { NimBLEDevice::getScan()->stop(); scanning = false; }
+  // A missing light just advertised: stop the listen and connect it straight away.
+  if (heardLost && scanning && bgScan) { NimBLEDevice::getScan()->stop(); scanning = false; }
+  heardLost = false;
   if (scanRequested) { scanRequested = false; if (!scanning) { foreign.clear(); pairedNew = false; userScan = true; } startScan(); }
   scanReport();
 
   bool anyLost = false;
-  for (size_t i = 0; i < lights.size(); i++) {
+  // Lights that just advertised, or were just found, go first: they're the ones that will answer.
+  size_t first = 0;
+  { Lock lk; for (size_t i = 0; i < lights.size(); i++) if (!lights[i]->ctl && !lights[i]->forgotten && (lights[i]->heard || lights[i]->fresh)) { first = i; break; } }
+  for (size_t j = 0; j < lights.size(); j++) {
     Light *l;
-    { Lock lk; if (i >= lights.size()) break; l = lights[i]; }
+    { Lock lk; if (j >= lights.size()) break; l = lights[(first + j) % lights.size()]; }
     if (l->forgotten) continue;
     if (l->ctl && l->client && !l->client->isConnected()) {
       Lock lk; l->ctl = nullptr; l->batCh = nullptr; l->batTried = false; l->live = false; l->rssi = 0; l->err = "Reconnecting…"; l->lostAt = millis(); l->tries = 0; listDirty = true;
@@ -1300,13 +1371,20 @@ void loop() {
     bool settingUp = !isExt && l->kind == Kind::SmallRig && (l->unprovisioned || !l->configured) && l->tries < 6;
     // A light that's been away for a few tries is only tried when it's heard advertising (or every
     // 30 s as a fallback): a switched-off light never holds up new lights or the others.
-    bool away = !settingUp && l->tries >= 4 && !l->heard && millis() - l->lastTry < 30000;
+    bool away = !settingUp && !l->fresh && l->tries >= 3 && !l->heard && millis() - l->lastTry < 60000;
     if (!l->ctl && !away && !scanning && (settingUp || !studionet::hotspotBusy()) && (l->heard || millis() - l->lastTry > (settingUp ? 4000 : retryWait(l)))) {
       l->lastTry = millis(); l->tries++; l->heard = false;
       hlog("Connecting %s…\n", l->name.c_str());
       if (l->kind == Kind::SmallRig) connectSmallRig(l); else connectNeewer(l);
       listDirty = true;
-      if (l->ctl) { l->tries = 0; hlog("Connected %s\n", l->name.c_str()); if (isExt) extReport(true); }
+      if (l->ctl) {
+        l->tries = 0; hlog("Connected %s\n", l->name.c_str()); if (isExt) extReport(true);
+        if (l->fresh && !isExt) {  // new light: flash it, and tell the app which one just joined
+          l->fresh = false; identify(l);
+          JsonDocument d; d["t"] = "joined"; d["id"] = l->id; d["name"] = l->name;
+          String out; serializeJson(d, out); ws.textAll(out);
+        }
+      } else if (l->tries >= 3) l->fresh = false;
       l->lastTry = millis();
       listDirty = true;
       break;  // one blocking connect per loop pass, keeps the web side responsive
@@ -1328,7 +1406,7 @@ void loop() {
   (void)findBattery; (void)readBattery;
   // A light that's been away a while may have come back at a new address: look around now and then.
   // and listen for away lights every few seconds (short, light scans), so they come back as soon as they're on.
-  if (anyLost && !scanning && !studionet::hotspotBusy() && millis() - lastScan > 5000) startScan(true);
+  if (anyLost && !scanning && !studionet::hotspotBusy() && millis() - lastScan > 3000) startScan(true);
 
   if (saveDirty && (int32_t)(millis() - saveAt) > 0) { saveDirty = false; saveLights(); }
   if (scanReady) { scanReady = false; ws.textAll(scanJson); }

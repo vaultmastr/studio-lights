@@ -548,6 +548,12 @@ class Hub {
     }
     if (m.t === 'state') { const l = lights.get(`hub:${this.addr}:${m.id}`); if (l && !userHolds(l)) { Object.assign(l.state, m.state); render(l); } }
     if (m.t === 'error') notice(`${this.name}: ${m.msg}`);
+    if (m.t === 'joined') {
+      // A light just found by Look for lights is connected: the hub flashes it so you can see which one.
+      const id = `hub:${this.addr}:${m.id}`;
+      notice(`${m.name || 'New light'} joined. It’s flashing now.`);
+      flashing.add(id); changed(); setTimeout(() => { flashing.delete(id); changed(); }, 2300);
+    }
   }
   upsert(r) {
     const id = `hub:${this.addr}:${r.id}`;
@@ -692,17 +698,25 @@ function viewOf(l) {
   return {
     id: l.id, key: keyOf(l), name: l.name, role: m.role, tag: m.tag, model: modelOf(l), brand: brandOf(l),
     via: l instanceof HubLight ? 'hub' : l instanceof DemoLight ? (l.via || 'direct') : 'direct',
-    ext: l.ext || '', st, sig: st.k === 'ok' ? sigOf(l) : null, bat: l.bat ?? null, pw: l.pw || null,
+    ext: l.ext || '', flashing: flashing.has(l.id), st, sig: st.k === 'ok' ? sigOf(l) : null, bat: l.bat ?? null, pw: l.pw || null,
     on: !!s.on, mode: s.mode === 'hsi' && l.caps.rgb ? 'colour' : 'white', bri: s.bri, cct: clampK(l, s.cct), tint: Math.round((s.gm || 0) / 5), hue: s.hue, sat: s.sat,
     rgb: !!l.caps.rgb, gm: l.caps.gm !== false, cctMin: l.caps.cctMin || 2700, cctMax: l.caps.cctMax || 6500,
     neewer: l instanceof BleNeewerLight || (l instanceof HubLight && !!l.cfg),
     scenes: scenes.filter((sc) => sc.lights[keyOf(l)]?.on).length,
   };
 }
+// Identify: the light flashes three times and its swatch on screen blinks with it.
+// Via the hub, the hub runs the flash itself (steady timing, and it puts the setting back even if the phone sleeps).
+const flashing = new Set();
 async function flashLight(l) {
-  const keep = { ...l.state };
-  for (const bri of [100, 3, 100, 3, 100, 3]) { l.set({ on: true, bri }); await sleep(320); }
-  l.set(keep);
+  if (flashing.has(l.id)) return;
+  flashing.add(l.id); changed();
+  try {
+    if (l instanceof HubLight) { l.hub.send({ t: 'identify', id: l.remoteId }); await sleep(2300); return; }
+    const keep = { ...l.state };
+    for (const bri of [100, 3, 100, 3, 100, 3]) { l.set({ on: true, bri }); await sleep(320); }
+    l.set(keep);
+  } finally { flashing.delete(l.id); changed(); }
 }
 // Try each Neewer protocol in turn: blink the light, ask whether it blinked.
 let finding = null; // { msg, ask: resolve fn | null }

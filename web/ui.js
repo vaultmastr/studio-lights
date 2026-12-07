@@ -111,11 +111,13 @@ function strip() {
 }
 // The tile takes the light's live colour (white warmth or colour hue); off or unreachable, a faint tag tint.
 const tintOf = (l) => (l.st.k === 'ok' && l.on ? css(rgbOf(l), 0.32) : hexA(l.tag, 0.14));
-const orbOf = (l, on) => `<span class="orb${on ? '' : ' dim'}" style="background:${css(rgbOf(l))}${on ? ';box-shadow:0 0 14px ' + css(rgbOf(l), 0.75) : ''}"></span>`;
+// The swatch on a tile is also the Identify button: tap it and that light flashes (and the swatch with it).
+const orbBtn = (l, on) => (l.st.k === 'ok' ? `<button class="orbb" data-act="flashOne" data-arg="${l.id}" aria-label="Flash ${esc(l.name)} to find it">${orbOf(l, on)}</button>` : orbOf(l, on));
+const orbOf = (l, on) => `<span class="orb${on ? '' : ' dim'}${l.flashing ? ' flash' : ''}" style="background:${css(rgbOf(l))}${on ? ';box-shadow:0 0 14px ' + css(rgbOf(l), 0.75) : ''}"></span>`;
 const togL = (l, live, on) => (live ? tog('toggle', l.id, on, l.name + ' on or off') : tog('toggle', l.id, false, l.name + ' on or off').replace('<button', '<button disabled'));
 function tile(l, sel) {
   const live = l.st.k === 'ok', on = live && l.on, k = 'b_' + l.id;
-  const top = `<div class="top">${orbOf(l, on)}<span class="role" style="background:${l.tag}">${esc(l.role)}</span><span style="flex:1"></span>${togL(l, live, on)}</div>`
+  const top = `<div class="top">${orbBtn(l, on)}<span class="role" style="background:${l.tag}">${esc(l.role)}</span><span style="flex:1"></span>${togL(l, live, on)}</div>`
     + `<div class="row" style="align-items:flex-start;gap:var(--space-6)"><button class="nm" data-act="open" data-arg="${l.id}" aria-label="Open ${esc(l.name)}">${esc(l.name)}</button>${live ? `<b class="num pc" data-t="${k}"></b>` : ''}</div>`;
   const bot = live
     ? `<div class="meta">${bat(l)}<span class="rd">${modeText(l)}${l.ext ? ' · ext' : ''}</span></div>${fader(k, 'fill', 'Brightness of ' + esc(l.name))}`
@@ -125,7 +127,7 @@ function tile(l, sel) {
 function lrow(l, sel) {
   const live = l.st.k === 'ok', on = live && l.on, k = 'b_' + l.id;
   const ln2 = `<span class="role" style="background:${l.tag}">${esc(l.role)}</span>` + (live ? `<b data-t="${k}"></b>${modeText(l)}` : stat(l));
-  return `<div class="lrow glass${sel ? ' sel' : ''}" style="--tintc:${tintOf(l)};--tagb:${hexA(l.tag, 0.75)}">${orbOf(l, on)}<button class="mid" data-act="open" data-arg="${l.id}" aria-label="Open ${esc(l.name)}"><span class="nm">${esc(l.name)}</span><span class="ln2">${ln2}</span></button>`
+  return `<div class="lrow glass${sel ? ' sel' : ''}" style="--tintc:${tintOf(l)};--tagb:${hexA(l.tag, 0.75)}">${orbBtn(l, on)}<button class="mid" data-act="open" data-arg="${l.id}" aria-label="Open ${esc(l.name)}"><span class="nm">${esc(l.name)}</span><span class="ln2">${ln2}</span></button>`
     + (live ? bat(l) + togL(l, live, on) : l.st.fix ? `<button class="fix${l.st.quiet ? ' q' : ''}" data-act="fix" data-arg="${l.id}">${esc(l.st.fix)}</button>` : '') + '</div>';
 }
 function chips() {
@@ -453,6 +455,7 @@ const A = {
   addPick(b) { S.sheet = false; if (b === 'hub') { S.page = 'hub'; return; } S.page = 'lights'; svc.add(b); },
   fix(id) { svc.fix(id); },
   saveName() { const n = val('nm'); if (n) { svc.rename(S.sel, n); S.nameSaved = true; } },
+  flashOne(id) { svc.flash(id); },
   async identify() { if (S.flash) return; S.flash = true; render(); await svc.flash(S.sel); S.flash = false; },
   find() { svc.findProtocol(S.sel); }, findYes() { svc.answerFind(true); }, findNo() { svc.answerFind(false); },
   askForget() { S.confirm = true; }, keepLight() { S.confirm = false; },
