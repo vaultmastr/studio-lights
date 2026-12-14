@@ -21,4 +21,4 @@ jobs:
       - name: Build hub firmware
         run: |
           pip install -q platformio
-          cd firmware/hub && PLATFORMIO_BUILD_FLAGS='-DFW_VERSION=\"check\"' pio run
+          cd firmware/hub && PLATFORMIO_BUILD_FLAGS='-DFW_VERSION=\"check\"' pio run -e hub -e hub_s3
