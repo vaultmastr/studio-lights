@@ -24,6 +24,7 @@
 #include "mbedtls/ecdh.h"
 #include "mbedtls/aes.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "neewer.h"
 #include "mesh.h"
 
@@ -1369,6 +1370,21 @@ void setup() {
   startScan();
   xTaskCreatePinnedToCore(writerTask, "writer", 6144, nullptr, 2, nullptr, 1);
   hlog(isExt ? "Studio Lights range extender %s (%s)\n" : "Studio Lights hub %s\n", FW_VERSION, hostName.c_str());
+  // Why the last restart happened, kept across restarts: a weak power supply shows up as "power dip".
+  {
+    esp_reset_reason_t rr = esp_reset_reason();
+    const char *why = rr == ESP_RST_BROWNOUT ? "power dip" : rr == ESP_RST_PANIC ? "crash" : rr == ESP_RST_POWERON ? "power on" :
+                      rr == ESP_RST_SW ? "restart" : (rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT) ? "stuck (watchdog)" : "other";
+    uint32_t dips = prefs.getUInt("dips", 0) + (rr == ESP_RST_BROWNOUT), crashes = prefs.getUInt("crashes", 0) + (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT);
+    if (rr == ESP_RST_BROWNOUT) prefs.putUInt("dips", dips);
+    if (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT) prefs.putUInt("crashes", crashes);
+    hlog("Started after: %s (power dips so far %u, crashes %u)\n", why, dips, crashes);
+  }
+#if CONFIG_IDF_TARGET_ESP32S3
+  // The S3 draws its biggest current spikes when Wi-Fi transmits at full power; a little less keeps
+  // it running on a weaker USB supply. The external antenna makes up the range.
+  WiFi.setTxPower(WIFI_POWER_15dBm);
+#endif
 }
 
 static void reapForgotten() {
@@ -1493,6 +1509,6 @@ void loop() {
     else if (millis() - joinStart > 20000) { joinFailed = joining; joining = ""; ws.textAll(helloJson()); }
   }
   static wl_status_t lastWifi = WL_IDLE_STATUS;
-  if (WiFi.status() != lastWifi) { lastWifi = WiFi.status(); ws.textAll(helloJson()); if (lastWifi == WL_CONNECTED) hlog("On %s as %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str()); }
+  if (WiFi.status() != lastWifi) { lastWifi = WiFi.status(); ws.textAll(helloJson()); if (lastWifi == WL_CONNECTED) hlog("On %s as %s (signal %d dBm)\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.RSSI()); else hlog("Off the Wi-Fi (status %d)\n", (int)lastWifi); }
   delay(2);
 }
