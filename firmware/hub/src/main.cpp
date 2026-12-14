@@ -103,6 +103,10 @@ struct MeshLock { MeshLock() { xSemaphoreTakeRecursive(meshMtx, portMAX_DELAY); 
 static uint32_t lastUserCmd = 0;
 static bool isExt = false;  // this board is a range extender for a main hub (studionet::extMode)
 static bool linked = false;  // extender: linked to the main hub
+// Takeover: a new board links to the old main hub like an extender, copies its Wi-Fi, lights, mesh
+// keys and scenes, then becomes the main hub itself. Started with the serial command "takeover".
+static bool takeover = false, toMesh = false, toLights = false, toScenes = false;
+static uint16_t toNext = 2; static uint32_t toSeq = 0, toLog = 0;
 static void extSend(const JsonDocument &d);
 static volatile bool listDirty = true, saveDirty = false, scanning = false, scanRequested = false, updateRequested = false;
 static uint32_t saveAt = 0, lastScan = 0;
@@ -360,7 +364,7 @@ static String exportJson() {
   JsonObject mo = d["mesh"].to<JsonObject>();
   {
     MeshLock ml;
-    mo["netKey"] = S(mesh::hex(net.netKey)); mo["appKey"] = S(mesh::hex(net.appKey)); mo["iv"] = net.iv; mo["next"] = net.next;
+    mo["netKey"] = S(mesh::hex(net.netKey)); mo["appKey"] = S(mesh::hex(net.appKey)); mo["iv"] = net.iv; mo["next"] = net.next; mo["seq"] = net.seq;
   }
   JsonObject nodes = mo["nodes"].to<JsonObject>();
   Lock lk;
@@ -1238,6 +1242,7 @@ static void extMesh(JsonObjectConst mo) {
     l->devKey = mesh::unhex(n["devKey"] | ""); l->configured = n["configured"] | false; l->prefix = n["prefix"] | -1;
     l->unprovisioned = false;
   }
+  toNext = mo["next"] | 2; toSeq = mo["seq"] | 0; toMesh = true;
 }
 static void extOnMsg(const char *data, size_t len) {
   JsonDocument m;
@@ -1246,7 +1251,12 @@ static void extOnMsg(const char *data, size_t len) {
   if (t == "hello") {
     mainVersion = m["version"] | "";
     if (m["appass"].is<const char *>()) { String p = m["appass"].as<String>(); if (p != hubPass()) prefs.putString("hubpass", p); }
-  } else if (t == "lights" && m["lights"].is<JsonArray>()) extSync(m["lights"].as<JsonArrayConst>());
+  } else if (t == "lights" && m["lights"].is<JsonArray>()) { extSync(m["lights"].as<JsonArrayConst>()); toLights = true; }
+  else if (t == "scenes" && takeover && m["scenes"].is<JsonArray>()) {
+    String out; serializeJson(m["scenes"], out);
+    if (out.length() <= 12000) prefs.putBytes("scenes", out.c_str(), out.length());
+    toScenes = true;
+  }
   else if (t == "state") {
     lastHubCmd = millis();
     Lock lk;
@@ -1283,10 +1293,36 @@ static void extBegin() {
   hubLink.begin("192.168.4.1", 80, "/ws");
   hubLink.setReconnectInterval(3000);
 }
+// Takeover: once the old main hub has sent everything, save it all as this board's own and restart as the main hub.
+static void extTakeover() {
+  if (!takeover || !linked || millis() - linkedAt < 8000) return;
+  bool keys = true;
+  { Lock lk; for (auto *l : lights) if (!l->forgotten && l->kind == Kind::SmallRig && (!l->unicast || l->devKey.empty())) keys = false; }
+  // No saved Wi-Fi on the old hub: go on without it after a minute.
+  if (!(toMesh && toLights && keys && (!nets.empty() || millis() - linkedAt > 60000))) {
+    if (millis() - toLog > 5000) { toLog = millis(); hlog("Takeover: waiting (mesh %d, lights %d, keys %d, Wi-Fi %u)\n", toMesh, toLights, keys, (unsigned)nets.size()); if (!toMesh || !keys) { lastExportAsk = 0; extAskExport(); } }
+    return;
+  }
+  hubLink.disconnect(); linked = false;
+  {
+    MeshLock ml;
+    net.src = 0x0001; net.next = toNext;
+    saveNet();
+    // Lights ignore numbers that go backwards: start well past anything the old hub used.
+    uint32_t seq = toSeq + 4096; if (seq < 0x200000) seq = 0x200000;
+    prefs.putUInt("seq", seq);
+  }
+  unsigned n = 0; { Lock lk; for (auto *l : lights) if (!l->forgotten) { n++; l->ctl = nullptr; } }
+  isExt = false; saveLights(); isExt = true;
+  if (prefs.isKey("hubpass")) prefs.putString("appass", prefs.getString("hubpass", ""));
+  studionet::prefs.putString("role", "main"); prefs.remove("takeover");
+  hlog("Takeover done: %u lights, %u Wi-Fi network(s), scenes %s. Restarting as the main hub\n", n, (unsigned)nets.size(), toScenes ? "copied" : "none");
+  delay(500); ESP.restart();
+}
 // Follow the main hub's build, once nobody has touched the lights for 2 minutes.
 static void extUpdate() {
   uint32_t now = millis();
-  if (!linked || !mainVersion.length() || mainVersion == FW_VERSION || mainVersion == "dev" || mainVersion == "check" || String(FW_VERSION) == "dev") return;
+  if (takeover || !linked || !mainVersion.length() || mainVersion == FW_VERSION || mainVersion == "dev" || mainVersion == "check" || String(FW_VERSION) == "dev") return;
   if (now < 60000 || now - lastHubCmd < 120000 || (extUpdTry && now - extUpdTry < 30UL * 60 * 1000)) return;
   extUpdTry = now;
   hlog("Main hub runs %s, this extender %s: updating\n", mainVersion.c_str(), FW_VERSION);
@@ -1305,7 +1341,7 @@ static void extLetGo() {
     }
 }
 static bool extMayTry(Light *l) {
-  if (!linked || l->elsewhere || (int32_t)(millis() - l->freeSince) < (int32_t)EXT_GRACE_MS) return false;
+  if (takeover || !linked || l->elsewhere || (int32_t)(millis() - l->freeSince) < (int32_t)EXT_GRACE_MS) return false;
   if (l->kind == Kind::SmallRig) return l->unicast && l->configured && !l->unprovisioned && !l->devKey.empty();  // pairing is the main hub's job
   return true;
 }
@@ -1319,6 +1355,7 @@ void setup() {
   rxq = xQueueCreate(32, sizeof(Rx));
   studionet::begin("studiolights", true);
   isExt = studionet::extMode;
+  takeover = isExt && prefs.getBool("takeover", false);
   NimBLEDevice::init("StudioLightsHub");
   NimBLEDevice::setPower(ESP_PWR_LVL_P9);
   loadNet();
@@ -1358,6 +1395,9 @@ static void serialCommands() {
       studionet::prefs.remove("appass"); studionet::startAp();
       hlog("Hotspot reset: 'StudioLights' password %s\n", studionet::apPass().c_str());
     }
+    if (line == "takeover") {  // copy everything from the old main hub, then become the main hub
+      studionet::prefs.putString("role", "ext"); prefs.putBool("takeover", true); hlog("Takeover: linking to the old hub. Restarting\n"); delay(300); ESP.restart();
+    }
     if (line == "role main" || line == "role ext") {  // make this board the main hub, or an extender
       studionet::prefs.putString("role", line.substring(5)); hlog("Role %s. Restarting\n", line.substring(5).c_str()); delay(300); ESP.restart();
     }
@@ -1373,7 +1413,7 @@ void loop() {
   drainRx(nullptr, nullptr, 0);
   inbox.clear();
   if (updateRequested) { updateRequested = false; runUpdate(); }
-  if (isExt) { hubLink.loop(); extLetGo(); extReport(false); extUpdate(); }
+  if (isExt) { hubLink.loop(); extLetGo(); extReport(false); extUpdate(); extTakeover(); }
   else autoUpdate();
   // Look for lights during a background listen: stop it and do the full scan now.
   if (scanRequested && scanning && bgScan) { NimBLEDevice::getScan()->stop(); scanning = false; }
