@@ -1394,6 +1394,20 @@ void setup() {
   // it running on a weaker USB supply. The external antenna makes up the range.
   WiFi.setTxPower(WIFI_POWER_15dBm);
 #endif
+  // Why joining the van Wi-Fi fails, kept across power-offs so it can be read later on another
+  // power source (reason codes: 2 auth expired, 15 4-way handshake timeout, 201 not found, 202 auth failed...).
+  // After each failed try the next one transmits softer: 15, 11, then 8.5 dBm, in case the supply sags.
+  WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) {
+    static uint32_t fails = 0; static const wifi_power_t steps[] = {WIFI_POWER_15dBm, WIFI_POWER_11dBm, WIFI_POWER_8_5dBm};
+    uint8_t r = info.wifi_sta_disconnected.reason;
+    fails++;
+    if (fails <= 40) { prefs.putUInt("jfails", prefs.getUInt("jfails", 0) + 1); prefs.putUChar("jreason", r); }
+    hlog("Van Wi-Fi try failed (reason %u, %u this start)\n", r, fails);
+#if CONFIG_IDF_TARGET_ESP32S3
+    WiFi.setTxPower(steps[fails % 3]);
+#endif
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  hlog("Van Wi-Fi failures so far %u, last reason %u\n", prefs.getUInt("jfails", 0), prefs.getUChar("jreason", 0));
 }
 
 static void reapForgotten() {
