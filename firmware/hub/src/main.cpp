@@ -106,7 +106,7 @@ static bool linked = false;  // extender: linked to the main hub
 // Takeover: a new board links to the old main hub like an extender, copies its Wi-Fi, lights, mesh
 // keys and scenes, then becomes the main hub itself. Started with the serial command "takeover".
 static bool takeover = false, toMesh = false, toLights = false, toScenes = false;
-static uint16_t toNext = 2; static uint32_t toSeq = 0, toLog = 0;
+static uint16_t toNext = 2; static uint32_t toSeq = 0, toLog = 0; static uint32_t takeoverAt = 0;
 static void extSend(const JsonDocument &d);
 static volatile bool listDirty = true, saveDirty = false, scanning = false, scanRequested = false, updateRequested = false;
 static uint32_t saveAt = 0, lastScan = 0;
@@ -423,6 +423,8 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
   if (t != "ping" && t != "hello") lastUserCmd = millis();
   if (t == "scan") { scanRequested = true; toExts("{\"t\":\"scan\"}"); return; }
   if (t == "update") { updateRequested = true; return; }
+  // Copy everything from the old main hub (see extTakeover), started from a laptop on the same Wi-Fi.
+  if (t == "takeover" && !isExt) { prefs.putString("role", "ext"); prefs.putBool("takeover", true); hlog("Takeover: linking to the old hub. Restarting\n"); takeoverAt = millis() + 800; return; }
   if (t == "wifiscan") { requestScan(); return; }
   if (t == "ping") { client->text("{\"t\":\"pong\",\"n\":" + String((uint32_t)(m["n"] | 0)) + "}"); return; }
   if (t == "scenes" && m["scenes"].is<JsonArray>()) {
@@ -1413,6 +1415,7 @@ void loop() {
   drainRx(nullptr, nullptr, 0);
   inbox.clear();
   if (updateRequested) { updateRequested = false; runUpdate(); }
+  if (takeoverAt && (int32_t)(millis() - takeoverAt) > 0) ESP.restart();
   if (isExt) { hubLink.loop(); extLetGo(); extReport(false); extUpdate(); extTakeover(); }
   else autoUpdate();
   // Look for lights during a background listen: stop it and do the full scan now.
