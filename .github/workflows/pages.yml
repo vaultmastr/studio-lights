@@ -43,14 +43,20 @@ jobs:
           du -sh /tmp/hubdata
           cd firmware/hub
           export PLATFORMIO_BUILD_FLAGS="-DFW_VERSION=\\\"${GITHUB_SHA::7}\\\"" PLATFORMIO_DATA_DIR=/tmp/hubdata
-          pio run -t buildfs
-          pio run
-          out=../../web/firmware/hub && mkdir -p $out
-          cp .pio/build/hub/bootloader.bin .pio/build/hub/partitions.bin .pio/build/hub/firmware.bin .pio/build/hub/littlefs.bin $out/
-          cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin $out/
+          # One source, two chips: the original ESP32 (files in firmware/hub/) and the ESP32-S3 (firmware/hub/s3/).
+          pio run -e hub -e hub_s3 -t buildfs
+          pio run -e hub -e hub_s3
+          out=../../web/firmware/hub && mkdir -p $out/s3
+          for e in hub:$out hub_s3:$out/s3; do
+            b=.pio/build/${e%%:*}; d=${e#*:}
+            cp $b/bootloader.bin $b/partitions.bin $b/firmware.bin $b/littlefs.bin $d/
+            cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin $d/
+          done
           fs_off=$(python3 -c "import csv;r=[x for x in csv.reader(open('$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/min_spiffs.csv')) if x and not x[0].startswith('#')];print([x[3].strip() for x in r if x[0].strip()=='spiffs'][0])")
           echo "littlefs at $fs_off"
-          cat > $out/manifest.json <<JSON
+          # Paths are relative to the manifest. The S3 reads s3/manifest.json for its version check.
+          manifest() {  # $1: prefix for the ESP32 files, $2: prefix for the S3 files
+            cat <<JSON
           {
             "name": "Studio Lights hub",
             "version": "${GITHUB_SHA::7}",
@@ -58,16 +64,28 @@ jobs:
             "builds": [{
               "chipFamily": "ESP32",
               "parts": [
-                { "path": "bootloader.bin", "offset": 4096 },
-                { "path": "partitions.bin", "offset": 32768 },
-                { "path": "boot_app0.bin", "offset": 57344 },
-                { "path": "firmware.bin", "offset": 65536 },
-                { "path": "littlefs.bin", "offset": $((fs_off)) }
+                { "path": "$1bootloader.bin", "offset": 4096 },
+                { "path": "$1partitions.bin", "offset": 32768 },
+                { "path": "$1boot_app0.bin", "offset": 57344 },
+                { "path": "$1firmware.bin", "offset": 65536 },
+                { "path": "$1littlefs.bin", "offset": $((fs_off)) }
+              ]
+            }, {
+              "chipFamily": "ESP32-S3",
+              "parts": [
+                { "path": "$2bootloader.bin", "offset": 0 },
+                { "path": "$2partitions.bin", "offset": 32768 },
+                { "path": "$2boot_app0.bin", "offset": 57344 },
+                { "path": "$2firmware.bin", "offset": 65536 },
+                { "path": "$2littlefs.bin", "offset": $((fs_off)) }
               ]
             }]
           }
           JSON
-          cat $out/manifest.json; ls -la $out
+          }
+          manifest "" "s3/" > $out/manifest.json
+          manifest "../" "" > $out/s3/manifest.json
+          cat $out/manifest.json; ls -la $out $out/s3
       - uses: actions/configure-pages@v5
         with:
           enablement: true

@@ -49,7 +49,12 @@ static const uint32_t RETRY_MAX_MS = 20000;  // then back off to this
 static const uint32_t RETRY_IDLE_MS = 60000; // a light that stays away (switched off) is tried once a minute
 static const uint32_t WRITE_GAP_MS = 20;     // min gap between packets to one light
 static const uint32_t SCAN_SECONDS = 6;
+// Each chip downloads its own build: the original ESP32 from firmware/hub/, the ESP32-S3 from firmware/hub/s3/.
+#if CONFIG_IDF_TARGET_ESP32S3
+static const char *OTA_BASE = "https://vaultmastr.github.io/studio-lights/firmware/hub/s3/";
+#else
 static const char *OTA_BASE = "https://vaultmastr.github.io/studio-lights/firmware/hub/";
+#endif
 
 enum class Kind : uint8_t { Neewer, SmallRig };
 
