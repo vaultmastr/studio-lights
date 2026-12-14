@@ -131,6 +131,8 @@ static String S(const std::string &s) { return String(s.c_str()); }
 // Everything the hub prints also goes to a small in-memory log, readable at http://<hub>/log,
 // so a problem can be read over Wi-Fi without a USB cable.
 static char logRing[6144]; static size_t logHead = 0; static bool logWrapped = false;
+// The last lines before a restart the hub does itself, kept in memory that survives the restart.
+RTC_NOINIT_ATTR static char lastWords[1024]; RTC_NOINIT_ATTR static uint32_t lastWordsMagic;
 static portMUX_TYPE logMux = portMUX_INITIALIZER_UNLOCKED;
 static void hlog(const char *fmt, ...) {
   char b[240]; int n = snprintf(b, 16, "[%lu] ", (unsigned long)(millis() / 1000));
@@ -140,6 +142,11 @@ static void hlog(const char *fmt, ...) {
   portENTER_CRITICAL(&logMux);
   for (size_t i = 0; i < len; i++) { logRing[logHead++] = b[i]; if (logHead == sizeof(logRing)) { logHead = 0; logWrapped = true; } }
   portEXIT_CRITICAL(&logMux);
+}
+static String logText();
+static void keepLastWords() {
+  String t = logText(); if (t.length() > sizeof(lastWords) - 1) t = t.substring(t.length() - (sizeof(lastWords) - 1));
+  memcpy(lastWords, t.c_str(), t.length() + 1); lastWordsMagic = 0x57A7105;
 }
 static String logText() {
   String s; s.reserve(sizeof(logRing) + 1);
@@ -1378,7 +1385,9 @@ void setup() {
     uint32_t dips = prefs.getUInt("dips", 0) + (rr == ESP_RST_BROWNOUT), crashes = prefs.getUInt("crashes", 0) + (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT);
     if (rr == ESP_RST_BROWNOUT) prefs.putUInt("dips", dips);
     if (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT) prefs.putUInt("crashes", crashes);
-    hlog("Started after: %s (power dips so far %u, crashes %u)\n", why, dips, crashes);
+    hlog("Started after: %s (power dips so far %u, crashes %u, Wi-Fi restarts %u)\n", why, dips, crashes, prefs.getUInt("wifirst", 0));
+    if (lastWordsMagic == 0x57A7105 && rr == ESP_RST_SW) { lastWords[sizeof(lastWords) - 1] = 0; hlog("Before the restart:\n%s\n", lastWords); }
+    lastWordsMagic = 0;
   }
 #if CONFIG_IDF_TARGET_ESP32S3
   // The S3 draws its biggest current spikes when Wi-Fi transmits at full power; a little less keeps
@@ -1507,6 +1516,19 @@ void loop() {
   if (joining.length()) {
     if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == joining) { joining = ""; ws.textAll(helloJson()); }
     else if (millis() - joinStart > 20000) { joinFailed = joining; joining = ""; ws.textAll(helloJson()); }
+  }
+  // Lost the saved Wi-Fi for 3 minutes: restart. A restart has always brought it back, and the
+  // hotspot alone isn't enough (the app is opened over the van Wi-Fi).
+  // Only after it was on since this start: away from the van it never was, so it never restarts there.
+  static uint32_t offSince = 0; static bool wasOn = false;
+  if (!isExt && !nets.empty() && (wasOn || WiFi.status() == WL_CONNECTED)) {
+    if (WiFi.status() == WL_CONNECTED) { offSince = 0; wasOn = true; }
+    else if (!offSince) offSince = millis() | 1;
+    else if (millis() - offSince > 180000) {
+      hlog("Off the Wi-Fi for 3 min (heap %u): restarting\n", ESP.getFreeHeap());
+      prefs.putUInt("wifirst", prefs.getUInt("wifirst", 0) + 1);
+      saveLights(); keepLastWords(); delay(300); ESP.restart();
+    }
   }
   static wl_status_t lastWifi = WL_IDLE_STATUS;
   if (WiFi.status() != lastWifi) { lastWifi = WiFi.status(); ws.textAll(helloJson()); if (lastWifi == WL_CONNECTED) hlog("On %s as %s (signal %d dBm)\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.RSSI()); else hlog("Off the Wi-Fi (status %d)\n", (int)lastWifi); }
