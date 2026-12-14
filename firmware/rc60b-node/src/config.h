@@ -2,9 +2,13 @@
 // Pin numbers are for an ESP32-C3 SuperMini. Avoid GPIO8/9 (boot strapping, onboard LED/button).
 #pragma once
 
-// ---- outputs: ESP32 -> 74LVC07 (or 2N7002) -> light's control lines --------------------------
-// LOW on the ESP32 pin = line pulled to GND (contact "closed"). HIGH = released.
-// Put a 10k pull-up to 3.3V on each buffer INPUT so nothing gets pulled while the ESP32 boots.
+// ---- outputs: ESP32 -> 74LVC07 or 2N7000s -> light's control lines ---------------------------
+// 74LVC07 buffer: set DRIVE_ACTIVE_HIGH false. LOW on the pin pulls the line to GND.
+//   Put a 10k pull-up to 3.3V on each buffer INPUT so nothing gets pulled while the ESP32 boots.
+// One 2N7000 per line (gate = ESP32 pin, drain = light's line, source = GND): set it true.
+//   HIGH on the pin pulls the line to GND. Put a 10k pull-DOWN from each gate to GND.
+// Don't mix the two: all 7 lines, MODE included, use the same method.
+#define DRIVE_ACTIVE_HIGH true
 #define PIN_INT_A    0   // intensity knob, encoder A
 #define PIN_INT_B    1   // intensity knob, encoder B
 #define PIN_INT_SW   3   // intensity knob push

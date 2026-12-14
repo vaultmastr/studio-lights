@@ -31,8 +31,11 @@ static String lightName = "RC60B";
 static bool homed = false, needHome = HOME_ON_BOOT;
 static volatile bool listDirty = true, stateDirty = false;
 
-static inline void release(int pin) { if (pin >= 0) digitalWrite(pin, HIGH); }
-static inline void assertLow(int pin) { if (pin >= 0) digitalWrite(pin, LOW); }
+// Pin level that "closes" a contact. 74LVC07 buffer: LOW. 2N7000 MOSFET per line: HIGH.
+static const uint8_t PRESSED = DRIVE_ACTIVE_HIGH ? HIGH : LOW;
+static const uint8_t RELEASED = DRIVE_ACTIVE_HIGH ? LOW : HIGH;
+static inline void release(int pin) { if (pin >= 0) digitalWrite(pin, RELEASED); }
+static inline void assertLow(int pin) { if (pin >= 0) digitalWrite(pin, PRESSED); }
 
 // One detent of quadrature. dir +1 = clockwise (A leads), -1 = counter-clockwise.
 static void emitDetent(Knob &k, int dir) {
@@ -46,8 +49,8 @@ static void emitDetent(Knob &k, int dir) {
   for (int i = 0; i < 4; i++) {
     if (phases == 2 && (i == 0 || i == 2)) continue;  // half-cycle encoders: rest -> both -> rest
     uint8_t s = seq[i];
-    digitalWrite(k.pinA, (s & 0b01) ? LOW : HIGH);
-    digitalWrite(k.pinB, (s & 0b10) ? LOW : HIGH);
+    digitalWrite(k.pinA, (s & 0b01) ? PRESSED : RELEASED);
+    digitalWrite(k.pinB, (s & 0b10) ? PRESSED : RELEASED);
     delay(STEP_GAP_MS);
   }
   release(k.pinA); release(k.pinB);
@@ -78,7 +81,7 @@ static void absorbManual(Knob &k) {
 }
 
 static void setupKnob(Knob &k) {
-  for (int p : {k.pinA, k.pinB, k.pinSw}) if (p >= 0) { pinMode(p, OUTPUT); digitalWrite(p, HIGH); }
+  for (int p : {k.pinA, k.pinB, k.pinSw}) if (p >= 0) { digitalWrite(p, RELEASED); pinMode(p, OUTPUT); digitalWrite(p, RELEASED); }
   if (k.senseA >= 0 && k.senseB >= 0) {
     pinMode(k.senseA, INPUT); pinMode(k.senseB, INPUT);
     k.last = (digitalRead(k.senseA) ? 1 : 0) | (digitalRead(k.senseB) ? 2 : 0);
@@ -187,7 +190,7 @@ void setup() {
   delay(200);
   setupKnob(kInt);
   setupKnob(kCct);
-  if (PIN_MODE >= 0) { pinMode(PIN_MODE, OUTPUT); digitalWrite(PIN_MODE, HIGH); }
+  if (PIN_MODE >= 0) { digitalWrite(PIN_MODE, RELEASED); pinMode(PIN_MODE, OUTPUT); digitalWrite(PIN_MODE, RELEASED); }
   studionet::begin("rc60b-1", false);
   lightName = prefs.getString("name", hostName);
   kCct.target = snap(kCct, prefs.getInt("cct", 5600));
