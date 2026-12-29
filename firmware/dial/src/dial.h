@@ -138,7 +138,7 @@ public:
     std::string s; serializeJson(d, s); return s;
   }
   // The link just came back up in the middle of a move: make sure the hub gets the last levels.
-  void relinked(uint32_t now) { if (sentAny && now - lastTurn < 5000) active = unsettled = true; }
+  void relinked(uint32_t now) { if (sentAny && now - lastTurn < 3000) active = unsettled = true; }
   float at() const { return level; }
 
 private:

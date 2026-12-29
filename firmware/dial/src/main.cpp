@@ -50,7 +50,9 @@ static void IRAM_ATTR onKnob() {
 static int takeClicks() { portENTER_CRITICAL(&mux); int c = clicks; clicks = 0; portEXIT_CRITICAL(&mux); return flip ? -c : c; }
 
 // ---------- Wi-Fi and the link to the hub: own task, so a slow join never holds up the knob ----------
-static std::vector<String> certain;  // messages for the WebSocket
+struct Msg { String s; bool levels; uint32_t at; };
+static std::vector<Msg> certain;  // messages for the WebSocket
+static const uint32_t STALE_MS = 3000;  // a press or turn from longer ago must not suddenly happen when the link comes back
 static void onLink(WStype_t type, uint8_t *p, size_t len) {
   if (type == WStype_CONNECTED) {
     linked = true;
@@ -106,9 +108,9 @@ static void netTask(void *) {
     }
     if (on) {
       link_.loop();
-      std::vector<String> out;
+      std::vector<Msg> out;
       if (linked) { Lock lk; out.swap(certain); }
-      for (auto &s : out) link_.sendTXT(s);
+      for (auto &m : out) if (millis() - m.at < STALE_MS) link_.sendTXT(m.s);
     }
     vTaskDelay(pdMS_TO_TICKS(on ? 2 : 20));
   }
@@ -121,12 +123,11 @@ static void fast(const std::string &s) {
   udp.write((const uint8_t *)s.data(), s.size());
   udp.endPacket();
 }
-// Kept for when the link is back; levels replace older levels, so an old one never lands late.
+// The newest levels and the newest press wait here for the link; a newer one replaces an older one.
 static void sure(const std::string &s, bool levels) {
   Lock lk;
-  if (levels) for (size_t i = 0; i < certain.size();) { if (certain[i].indexOf("\"b\":") > 0) certain.erase(certain.begin() + i); else i++; }
-  else certain.erase(std::remove_if(certain.begin(), certain.end(), [](const String &x) { return x.indexOf("\"o\":") > 0; }), certain.end());
-  certain.push_back(s.c_str());
+  certain.erase(std::remove_if(certain.begin(), certain.end(), [levels](const Msg &m) { return m.levels == levels; }), certain.end());
+  certain.push_back({s.c_str(), levels, millis()});
 }
 
 static void serialCommands() {
