@@ -151,7 +151,12 @@ inline bool hotspotBusy() { return quietEnd && (int32_t)(millis() - quietEnd) < 
 // every 30 s while a phone is on it (each look makes the radio hop channels for ~2 s).
 inline uint32_t lastJoinTry = 0, joinBackoff = 10000;
 inline volatile uint32_t apJoinUntil = 0;  // a phone is mid-way through joining the hotspot: don't hop channels now
-inline uint32_t lookEvery() { return WiFi.softAPgetStationNum() ? 30000 : 10000; }
+// A dial box dims lights while filming: a look would freeze it for those ~2 s. So with a dial linked
+// the hub looks every 2 min, and not until the dial has been left alone for 2 min.
+inline volatile int dialLinks = 0;
+inline volatile uint32_t dialUsed = 0;  // when it last changed a light
+inline bool dialBusy() { return dialLinks > 0 && dialUsed && millis() - dialUsed < 120000; }
+inline uint32_t lookEvery() { if (dialLinks > 0) return 120000; return WiFi.softAPgetStationNum() ? 30000 : 10000; }
 inline bool staJoining = false;
 // The hub's own hotspot (StudioLights) must never be disturbed. Every background Wi-Fi scan
 // or failed join makes the radio hop channels, and an iPhone staJoining at that moment reports
@@ -177,7 +182,7 @@ inline void keepJoined() {
     if (k >= 0 && !on && !staJoining && !phoneOnHotspot) startJoin(nets[k]);
     return;
   }
-  if (sc == WIFI_SCAN_RUNNING || nets.empty() || on || staJoining || phoneOnHotspot) return;
+  if (sc == WIFI_SCAN_RUNNING || nets.empty() || on || staJoining || phoneOnHotspot || dialBusy()) return;
   if (millis() - lastJoinTry > max<uint32_t>(joinBackoff, lookEvery())) { lastJoinTry = millis(); WiFi.scanNetworks(true); }
 }
 // Join one saved network now (just added in the app).

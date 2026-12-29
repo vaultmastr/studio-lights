@@ -1,4 +1,4 @@
-# Compiles the hub firmware on branches other than main (main builds and publishes in pages.yml).
+# Compiles the hub and dial firmware on branches other than main (main builds and publishes in pages.yml).
 name: Hub firmware check
 on:
   push:
@@ -15,10 +15,26 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.platformio
-          key: pio-${{ hashFiles('firmware/hub/platformio.ini') }}
+          key: pio-${{ hashFiles('firmware/hub/platformio.ini', 'firmware/dial/platformio.ini') }}
+          restore-keys: pio-
       - name: Mesh crypto vs Bluetooth spec samples
         run: g++ -std=c++17 -Wno-deprecated-declarations -Ifirmware/hub/src firmware/hub/test/native.cpp -lcrypto -o /tmp/t && /tmp/t
       - name: Build hub firmware
         run: |
           pip install -q platformio
           cd firmware/hub && PLATFORMIO_BUILD_FLAGS='-DFW_VERSION=\"check\"' pio run -e hub -e hub_s3
+      - name: Build dial firmware
+        run: |
+          cd firmware/dial
+          PLATFORMIO_BUILD_FLAGS="-DFW_VERSION=\\\"${GITHUB_SHA::7}\\\"" pio run -e dial
+          g++ -std=c++17 -Isrc -I../common/DialProto -I.pio/libdeps/dial/ArduinoJson/src test/native.cpp -o /tmp/d && /tmp/d
+          # One file for a new board: everything in place, written at 0x0.
+          b=.pio/build/dial; f=~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin
+          pip install -q esptool
+          mkdir -p /tmp/dial && python -m esptool --chip esp32s3 merge_bin -o /tmp/dial/studio-lights-dial.bin 0x0 $b/bootloader.bin 0x8000 $b/partitions.bin 0xe000 $f 0x10000 $b/firmware.bin
+          cp $b/firmware.bin /tmp/dial/studio-lights-dial-app-only.bin
+          ls -la /tmp/dial && sha256sum /tmp/dial/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-lights-dial
+          path: /tmp/dial

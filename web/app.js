@@ -540,6 +540,7 @@ class Hub {
       this.updMsg = m.msg || this.updMsg; changed();
     }
     if (m.t === 'lights') {
+      this.dial = m.dial || null; // the dial box: { on: linked now, lock: pressing it does nothing }
       const seen = new Set();
       for (const r of m.lights) { seen.add(this.upsert(r).id); }
       for (const id of this.known) if (!seen.has(id)) lights.delete(id);
@@ -563,6 +564,7 @@ class Hub {
     l.rssi = r.connected ? r.rssi || 0 : 0;
     l.bat = r.bat ?? null; l.pw = r.pw || null;
     l.ext = r.connected && r.via ? r.via : ''; // driven by a range extender
+    l.dial = !!r.dial; // ticked for the dial box
     l.hubMeta = { ...(r.role != null ? { role: r.role } : {}), ...(r.tag ? { tag: r.tag } : {}) }; l.model = r.kind === 'smallrig' ? 'RC 60C' : '';
     if (!userHolds(l)) Object.assign(l.state, r.state || {});
     l.status = r.connected ? 'ok' : 'wait'; l.error = r.connected ? '' : (r.error || 'Hub is connecting…');
@@ -698,7 +700,7 @@ function viewOf(l) {
   return {
     id: l.id, key: keyOf(l), name: l.name, role: m.role, tag: m.tag, model: modelOf(l), brand: brandOf(l),
     via: l instanceof HubLight ? 'hub' : l instanceof DemoLight ? (l.via || 'direct') : 'direct',
-    ext: l.ext || '', flashing: flashing.has(l.id), st, sig: st.k === 'ok' ? sigOf(l) : null, bat: l.bat ?? null, pw: l.pw || null,
+    ext: l.ext || '', dial: !!l.dial, flashing: flashing.has(l.id), st, sig: st.k === 'ok' ? sigOf(l) : null, bat: l.bat ?? null, pw: l.pw || null,
     on: !!s.on, mode: s.mode === 'hsi' && l.caps.rgb ? 'colour' : 'white', bri: s.bri, cct: clampK(l, s.cct), tint: Math.round((s.gm || 0) / 5), hue: s.hue, sat: s.sat,
     rgb: !!l.caps.rgb, gm: l.caps.gm !== false, cctMin: l.caps.cctMin || 2700, cctMax: l.caps.cctMax || 6500,
     neewer: l instanceof BleNeewerLight || (l instanceof HubLight && !!l.cfg),
@@ -1015,6 +1017,16 @@ const svc = {
   },
   setRole(id, role) { const l = get(id); if (l) setMeta(l, { role }); },
   setTag(id, tag) { const l = get(id); if (l) setMeta(l, { tag }); },
+  // the dial box: which lights its knob changes, and whether pressing it switches them
+  get dial() { return demo ? { on: true, lock: !!demoHub.dialLock } : (ctrl === 'hub' && theHub()?.dial) || null; },
+  setDial(id, on) {
+    const l = get(id); if (!l) return;
+    l.dial = !!on; if (l instanceof HubLight) l.hub.send({ t: 'config', id: l.remoteId, dial: l.dial }); changed();
+  },
+  setDialLock(lock) {
+    if (demo) demoHub.dialLock = lock; else { const h = theHub(); if (!h?.dial) return; h.dial.lock = lock; h.send({ t: 'dialcfg', lock }); }
+    changed();
+  },
   async flash(id) { const l = get(id); if (l && controllable(l)) await flashLight(l); },
   forget(id) {
     const l = get(id); if (!l) return;
