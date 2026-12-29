@@ -23,17 +23,8 @@ jobs:
         run: |
           pip install -q platformio
           cd firmware/hub && PLATFORMIO_BUILD_FLAGS='-DFW_VERSION=\"check\"' pio run -e hub -e hub_s3
-      - name: Build dial firmware
-        run: |
-          cd firmware/dial
-          PLATFORMIO_BUILD_FLAGS="-DFW_VERSION=\\\"${GITHUB_SHA::7}\\\"" pio run -e dial
-          g++ -std=c++17 -Isrc -I../common/DialProto -I.pio/libdeps/dial/ArduinoJson/src test/native.cpp -o /tmp/d && /tmp/d
-          # One file for a new board: everything in place, written at 0x0.
-          b=.pio/build/dial; f=~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin
-          pip install -q esptool
-          mkdir -p /tmp/dial && python -m esptool --chip esp32s3 merge_bin -o /tmp/dial/studio-lights-dial.bin 0x0 $b/bootloader.bin 0x8000 $b/partitions.bin 0xe000 $f 0x10000 $b/firmware.bin
-          cp $b/firmware.bin /tmp/dial/studio-lights-dial-app-only.bin
-          ls -la /tmp/dial && sha256sum /tmp/dial/*
+      - name: Build and test dial firmware
+        run: pip install -q esptool && firmware/dial/build.sh ${GITHUB_SHA::7} /tmp/dial
       - uses: actions/upload-artifact@v4
         with:
           name: studio-lights-dial
