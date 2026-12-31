@@ -42,9 +42,12 @@ template <class F> void eachSwitch(JsonObjectConst m, F f) {
   for (JsonPairConst kv : m["o"].as<JsonObjectConst>()) if (kv.value().is<bool>()) f(kv.key().c_str(), kv.value().as<bool>());
 }
 
-// ---------- Match all ----------
-// With it on, every ticked light has the same brightness. The hub does this, whatever the dial sends.
-// L is a pointer to the hub's Light: dial, forgotten, st.on, st.bri, glide, glideBy, dirty, tell, reached().
+// ---------- the group: several lights as one ----------
+// The app's Group page picks which lights the dial and the page's slider move together (Light::dial).
+// Match all: they share one brightness. Otherwise each keeps its share of the level. The hub does
+// this, whatever the dial sends, so a change here needs no new software on the dial.
+// L is a pointer to the hub's Light: dial, forgotten, st.on, st.bri, glide, glideBy, share, gset, gon,
+// dirty, tell, reached().
 static const uint32_t GLIDE_MS = 20;
 
 // The brightness to match to: the brightest ticked light that's on and connected, else that's on, else
@@ -66,8 +69,50 @@ template <class L> void goTo(L *l, int level, int by) {
   l->glide = -1;
   if (d) { l->st.bri = level; l->tell = true; if (l->st.on) l->dirty = true; }
 }
-template <class V> void matchTo(const V &lights, int level, int by) {
-  if (level >= 0) for (auto *l : lights) if (l->dial && !l->forgotten) goTo(l, level, by);
+// Where a light is, or is fading to.
+template <class L> int aimOf(const L *l) { return l->glide >= 0 ? l->glide : l->st.bri; }
+template <class L> void mark(L *l) { l->gset = aimOf(l); l->gon = l->st.on; }
+// Each light's share of the level (the brightest one that's on, else the brightest). Taken afresh only
+// when something else has changed a light since the group last moved: rounding never creeps in, and at
+// 0%, with nothing left to compare, the balance from before is kept.
+template <class V> void balance(const V &lights) {
+  bool same = true, on = false; int top = 0;
+  for (auto *l : lights) if (l->dial && !l->forgotten) { on |= l->st.on; if (aimOf(l) != l->gset || l->st.on != l->gon) same = false; }
+  for (auto *l : lights) if (l->dial && !l->forgotten && (l->st.on || !on) && aimOf(l) > top) top = aimOf(l);
+  if (same || !top) return;
+  for (auto *l : lights) if (l->dial && !l->forgotten) l->share = (float)aimOf(l) / top;
+}
+// Move the whole group to a level.
+template <class V> void levelTo(const V &lights, int level, int by, bool match) {
+  if (level < 0) return;
+  if (!match) balance(lights);
+  for (auto *l : lights) {
+    if (!l->dial || l->forgotten) continue;
+    if (match) l->share = 1;
+    int v = (int)(l->share * level + 0.5f);
+    if (v < 1 && level >= 1 && l->share > 0) v = 1;  // the dimmest light goes out last, with the others
+    goTo(l, v > 100 ? 100 : v, by); mark(l);
+  }
+}
+template <class V, class F> void eachOurs(const V &lights, JsonObjectConst m, F f) {
+  eachLevel(m, [&](const char *id, int v) { for (auto *l : lights) if (l->dial && !l->forgotten && l->id == id) f(l, v); });
+}
+// The dial moved: m holds a level for each light.
+template <class V> void dialTo(const V &lights, JsonObjectConst m, int by, bool match) {
+  int on = -1, any = -1, low = 101;
+  eachOurs(lights, m, [&](auto *l, int v) {
+    any = v > any ? v : any; low = v < low ? v : low;
+    if (l->st.on && v > on) on = v;
+  });
+  if (any < 0) return;
+  if (match) return levelTo(lights, on >= 0 ? on : any, by, true);
+  balance(lights);
+  // After 0% the dial has forgotten the balance and sends one level for all. The hub hasn't.
+  if (low == any) return levelTo(lights, any, by, false);
+  eachOurs(lights, m, [&](auto *l, int v) {
+    l->glide = -1; if (l->st.bri != v) { l->st.bri = v; l->dirty = l->tell = true; }
+    mark(l);
+  });
 }
 // Call every GLIDE_MS.
 template <class V> void glideAll(const V &lights) {

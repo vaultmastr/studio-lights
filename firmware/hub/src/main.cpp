@@ -8,7 +8,9 @@
 //   app -> hub  {"t":"set","id":"<id>","on":true,"mode":"cct"|"hsi","bri":0-100,"cct":K,"gm":-50..50,"hue":0-360,"sat":0-100}
 //               {"t":"scan"}   {"t":"forget","id":"<id>"}   {"t":"config","id":"<id>","name":"..","cfg":{..}}
 //               {"t":"wifi","ssid":"..","pass":".."}   {"t":"update"}
-//               {"t":"config","id":"<id>","dial":bool}: ticked for the dial   {"t":"dialcfg","lock":bool,"step":1-20,"match":bool}: knob press does nothing, % per click, Match all
+//               {"t":"dialcfg","lock":bool,"step":1-20}: knob press does nothing, % per click
+//               {"t":"groups","groups":[{"id","name","lights":["<id>"],"match":bool}],"active":"<group id>"}: the Group page (also hub -> app)
+//               {"t":"glevel","v":0-100}: the active group's brightness, moved from the app
 //   dial -> hub {"t":"dial"} once linked, then {"t":"dim",..} (see common/DialProto)
 //   hub -> app  {"t":"hello","name":"..","kind":"hub","version":"..","wifi":"..","ip":"..","online":bool}
 //               {"t":"lights","lights":[{id,name,kind,connected,error,progress,mac,caps:{rgb,gm,cctMin,cctMax},cfg:{..},state:{..}}]}
@@ -70,8 +72,9 @@ struct Light {
   uint8_t addrType = BLE_ADDR_PUBLIC;
   String bleName, name;
   String role, tag;  // shown in the app: role badge ("KEY") and tag colour ("#5B8CFF")
-  bool dial = false;  // ticked for the dial box: its knob changes this light
-  int glide = -1, glideBy = 2;  // Match all: fading to this brightness, by this much every 20 ms (-1: not fading)
+  bool dial = false;  // in the active group: the dial and the Group page's slider change this light
+  int glide = -1, glideBy = 2;  // fading to this brightness, by this much every 20 ms (-1: not fading)
+  float share = 1; int gset = -1; bool gon = true;  // its share of the group's level, and how the group last left it (see DialProto.h)
   bool tell = false; uint32_t toldAt = 0;  // the dial changed it: the phones (and extender) still have to hear
   std::vector<Packet> out; uint32_t nextAt = 0, powerAt = 0;  // writer task only: packets still to send, and when
   NeewerCfg cfg;
@@ -114,7 +117,7 @@ static uint32_t lastUserCmd = 0;
 // The dial box (firmware/dial): linked over the WebSocket, levels over UDP (see DialProto.h).
 static bool dialLock = false;  // pressing the knob does nothing
 static int dialStep = 1;       // % per click of the knob
-static bool dialMatch = false; // Match all: every ticked light has the same brightness (see DialProto.h)
+static bool dialMatch = false; // the active group's Match all: its lights share one brightness (see DialProto.h)
 static const int MATCH_FADE = 2, TURN_FADE = 6;  // % per 20 ms: switching it on fades softly, a turn keeps up with the knob
 static std::vector<uint32_t> dialCids;
 static AsyncUDP dialUdp;
@@ -237,7 +240,7 @@ static bool isAway(const Light *l) {
 static String lightsJson() {
   JsonDocument doc;
   doc["t"] = "lights";
-  doc["dial"]["on"] = studionet::dialLinks > 0; doc["dial"]["lock"] = dialLock; doc["dial"]["step"] = dialStep; doc["dial"]["match"] = dialMatch;
+  doc["dial"]["on"] = studionet::dialLinks > 0; doc["dial"]["lock"] = dialLock; doc["dial"]["step"] = dialStep;
   JsonArray arr = doc["lights"].to<JsonArray>();
   Lock lk;
   for (auto *l : lights) {
@@ -393,6 +396,78 @@ static String scenesJson() {
   if (n > 1 && n < 16384) { std::string b(n, '\0'); prefs.getBytes("scenes", &b[0], n); body = b.c_str(); }
   return "{\"t\":\"scenes\",\"scenes\":" + body + "}";
 }
+// Groups (the app's Group page): several lights controlled as one. The active one is also what the
+// dial turns. Kept in NVS exactly as sent: {"groups":[{"id","name","lights":[ids],"match"}],"active":id}.
+static String groupsBody = "{\"groups\":[],\"active\":\"\"}";
+static String groupsJson() { Lock lk; return "{\"t\":\"groups\"," + groupsBody.substring(1); }
+static bool cleanGroups(JsonVariantConst m, JsonDocument &d) {
+  if (!m["groups"].is<JsonArrayConst>()) return false;
+  String want = m["active"] | "", first; bool have = false;
+  JsonArray a = d["groups"].to<JsonArray>();
+  for (JsonObjectConst g : m["groups"].as<JsonArrayConst>()) {
+    String id = g["id"] | "";
+    if (!id.length() || id.length() > 16 || a.size() >= 24) continue;
+    JsonObject o = a.add<JsonObject>();
+    o["id"] = id; o["name"] = String(g["name"] | "Group").substring(0, 40);
+    JsonArray la = o["lights"].to<JsonArray>();
+    for (JsonVariantConst v : g["lights"].as<JsonArrayConst>()) if (v.is<const char *>() && la.size() < 40) la.add(v.as<String>());
+    o["match"] = g["match"] | false;
+    if (!first.length()) first = id;
+    have |= id == want;
+  }
+  d["active"] = have ? want : first;
+  return true;
+}
+// Make the active group the one that's followed. `live`: changed just now by someone, so with Match all
+// on, a light that was just added (or all of them, when it was just switched on) fades to the others.
+// Picking another group never changes a light by itself. Call with Lock held.
+static void useGroups(JsonVariantConst d, bool live) {
+  static String was;
+  String active = d["active"] | ""; bool same = live && active == was, matchWas = dialMatch;
+  was = active; dialMatch = false;
+  JsonArrayConst in;
+  for (JsonObjectConst g : d["groups"].as<JsonArrayConst>()) if (active == (g["id"] | "")) { in = g["lights"]; dialMatch = g["match"] | false; }
+  int level = dialproto::matchLevel(lights, (Light *)nullptr); bool added = false;
+  for (auto *l : lights) {
+    bool now = false;
+    for (JsonVariantConst v : in) if (l->id == (v | "")) now = true;
+    added |= now && !l->dial;
+    if (now != l->dial) l->glide = -1;
+    l->dial = now; l->gset = -1; l->share = 1;
+  }
+  if (same && dialMatch && (added || !matchWas)) dialproto::levelTo(lights, level, MATCH_FADE, true);
+}
+static void loadGroups() {
+  JsonDocument m, d;
+  size_t n = prefs.getBytesLength("groups");
+  if (n > 1 && n < 16384) { std::string b(n, '\0'); prefs.getBytes("groups", &b[0], n); deserializeJson(m, b); }
+  if (!cleanGroups(m, d)) {  // first start with this software: the lights ticked for the dial are the first group
+    d.clear(); JsonArray a = d["groups"].to<JsonArray>(), la;
+    for (auto *l : lights) if (l->dial) {
+      if (!a.size()) { JsonObject g = a.add<JsonObject>(); g["id"] = "g1"; g["name"] = "Group 1"; la = g["lights"].to<JsonArray>(); g["match"] = false; }
+      la.add(l->id);
+    }
+    d["active"] = a.size() ? "g1" : "";
+  }
+  Lock lk;
+  groupsBody = ""; serializeJson(d, groupsBody);
+  useGroups(d, false);
+}
+static void toDials(const String &s) { std::vector<uint32_t> c; { Lock lk; c = dialCids; } for (auto id : c) ws.text(id, s); }
+static bool setGroups(JsonVariantConst m) {
+  JsonDocument d;
+  if (!cleanGroups(m, d)) return false;
+  String out; serializeJson(d, out);
+  if (out.length() > 12000) return false;
+  { Lock lk; groupsBody = out; useGroups(d, true); }
+  prefs.putBytes("groups", out.c_str(), out.length());
+  ws.textAll(groupsJson());
+  // The dial keeps its level while it has lights. With none for a moment, it takes the new ones as they are.
+  toDials("{\"t\":\"lights\",\"lights\":[],\"dial\":{\"lock\":" + String(dialLock ? "true" : "false") + ",\"step\":" + String(dialStep) + "}}");
+  ws.textAll(lightsJson());
+  markSave();
+  return true;
+}
 // Everything a phone needs to run these lights without the hub: the mesh keys and each SmallRig's
 // pairing. Sent only to the client that asks.
 static String exportJson() {
@@ -418,18 +493,7 @@ static void handleDim(JsonObjectConst m) {
   {
     Lock lk;
     if (!dialSeen.fresh(m["s"] | 0u, m["n"] | 0u)) return;
-    if (dialMatch) {  // one level for all: the brightest one that's on
-      int on = -1, any = -1;
-      dialproto::eachLevel(m, [&](const char *id, int v) {
-        Light *l = findLight(id);
-        if (!l || !l->dial) return;
-        any = max(any, v); if (l->st.on) on = max(on, v);
-      });
-      dialproto::matchTo(lights, on >= 0 ? on : any, TURN_FADE);
-    } else dialproto::eachLevel(m, [](const char *id, int v) {
-      Light *l = findLight(id);
-      if (l && l->dial && l->st.bri != v) { l->st.bri = v; l->dirty = l->tell = true; }
-    });
+    dialproto::dialTo(lights, m, TURN_FADE, dialMatch);
     dialproto::eachSwitch(m, [](const char *id, bool on) {
       Light *l = findLight(id);
       if (l && l->dial && l->st.on != on) { l->st.on = on; l->dirty = l->powerDirty = l->tell = true; l->toldAt = 0; }
@@ -497,14 +561,13 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
   if (t == "dialcfg") {
     if (m["lock"].is<bool>()) { dialLock = m["lock"]; prefs.putBool("diallock", dialLock); }
     if (m["step"].is<int>()) { dialStep = clampi(m["step"], 1, 20); prefs.putInt("dialstep", dialStep); }
-    if (m["match"].is<bool>()) {
-      dialMatch = m["match"]; prefs.putBool("dialmatch", dialMatch);
-      Lock lk;
-      if (dialMatch) dialproto::matchTo(lights, dialproto::matchLevel(lights, (Light *)nullptr), MATCH_FADE);
-      else for (auto *l : lights) l->glide = -1;
-      markSave();
-    }
     listDirty = true; return;
+  }
+  if (t == "groups") { if (!setGroups(m)) wsMsg("error", "The hub couldn't keep that group. Delete one you don't use."); return; }
+  if (t == "glevel") {
+    if (!m["v"].is<int>()) return;
+    { Lock lk; dialproto::levelTo(lights, clampi(m["v"], 0, 100), TURN_FADE, dialMatch); }
+    markSave(); return;
   }
   if (t == "ping") { client->text("{\"t\":\"pong\",\"n\":" + String((uint32_t)(m["n"] | 0)) + "}"); return; }
   if (t == "scenes" && m["scenes"].is<JsonArray>()) {
@@ -550,11 +613,6 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
       if (m["name"].is<const char *>()) l->name = m["name"].as<String>();
       if (m["role"].is<const char *>()) l->role = m["role"].as<String>().substring(0, 8);
       if (m["tag"].is<const char *>()) l->tag = m["tag"].as<String>().substring(0, 9);
-      if (m["dial"].is<bool>()) {
-        l->dial = m["dial"]; l->glide = -1;
-        int v = l->dial && dialMatch ? dialproto::matchLevel(lights, l) : -1;
-        if (v >= 0) dialproto::goTo(l, v, MATCH_FADE);  // joins the others
-      }
       if (!m["cfg"].is<JsonObject>() && !m["name"].is<const char *>()) { listDirty = true; markSave(); return; }  // looks only: no need to re-send to the light
       if (m["cfg"].is<JsonObject>() && l->kind == Kind::Neewer) cfgFromJson(l->cfg, m["cfg"]);
       l->dirty = true; l->powerDirty = true; listDirty = true;
@@ -571,7 +629,7 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
 }
 
 static void onWsEvent(AsyncWebSocket *, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len) {
-  if (type == WS_EVT_CONNECT) { client->text(helloJson()); client->text(lightsJson()); client->text(scenesJson()); }
+  if (type == WS_EVT_CONNECT) { client->text(helloJson()); client->text(lightsJson()); client->text(scenesJson()); client->text(groupsJson()); }
   if (type == WS_EVT_DISCONNECT) {
     Lock lk;
     for (size_t i = 0; i < dialCids.size(); i++) if (dialCids[i] == client->id()) {
@@ -586,6 +644,16 @@ static void onWsEvent(AsyncWebSocket *, AsyncWebSocketClient *client, AwsEventTy
   if (type == WS_EVT_DATA) {
     auto *info = (AwsFrameInfo *)arg;
     if (info->final && info->index == 0 && info->len == len && info->opcode == WS_TEXT) handleMsg(client, (const char *)data, len);
+    else if (info->final && info->num == 0 && info->message_opcode == WS_TEXT && info->len <= 16384) {
+      // Longer than one network packet (many scenes or groups): it comes in pieces.
+      static std::map<uint32_t, String> part;
+      if (info->index == 0) { if (part.size() > 3) part.clear(); part[client->id()] = ""; part[client->id()].reserve(info->len); }
+      auto it = part.find(client->id());
+      if (it == part.end()) return;
+      if (it->second.length() != info->index) { part.erase(it); return; }
+      it->second.concat((const char *)data, len);
+      if (info->index + len == info->len) { String all = it->second; part.erase(it); handleMsg(client, all.c_str(), all.length()); }
+    }
   }
 }
 
@@ -1378,6 +1446,10 @@ static void extOnMsg(const char *data, size_t len) {
     if (out.length() <= 12000) prefs.putBytes("scenes", out.c_str(), out.length());
     toScenes = true;
   }
+  else if (t == "groups" && takeover && m["groups"].is<JsonArray>()) {
+    m.remove("t"); String out; serializeJson(m, out);
+    if (out.length() <= 12000) prefs.putBytes("groups", out.c_str(), out.length());
+  }
   else if (t == "state") {
     lastHubCmd = millis();
     Lock lk;
@@ -1483,7 +1555,8 @@ void setup() {
   loadLights();
   ws.onEvent(onWsEvent);
   studionet::server.on("/log", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", logText()); });
-  dialLock = prefs.getBool("diallock", false); dialStep = clampi(prefs.getInt("dialstep", 1), 1, 20); dialMatch = prefs.getBool("dialmatch", false);
+  dialLock = prefs.getBool("diallock", false); dialStep = clampi(prefs.getInt("dialstep", 1), 1, 20);
+  if (!isExt) loadGroups();
   studionet::start();
   if (!isExt && dialUdp.listen(dialproto::PORT)) dialUdp.onPacket([](AsyncUDPPacket &p) {
     JsonDocument m;

@@ -51,6 +51,23 @@ function setAll(patch) {
   }
 }
 const inMaster = () => S.page === 'master';
+// The Group page: a few lights, one set of controls. It shows the first connected light's colour
+// setting (one that does colour, if there is one); its brightness is the group's level.
+const onGroup = () => S.page === 'group';
+const GL = () => LS.filter((l) => l.grp);
+function G() {
+  const all = GL(), live = all.filter((l) => l.st.k === 'ok'), ls = live.length ? live : all, l = ls.find((x) => x.rgb) || ls[0] || {};
+  return { mode: 'white', cct: 5600, tint: 0, hue: 35, sat: 100, cctMin: 2700, cctMax: 6500, ...l, gm: ls.some((x) => x.gm), rgb: ls.some((x) => x.rgb), rgbAll: ls.every((x) => x.rgb), on: ls.some((x) => x.on) };
+}
+function setGroup(patch) {
+  const g = { ...G(), ...patch };
+  for (const l of GL()) {
+    if (g.mode === 'colour' && !l.rgb) continue;
+    const p = g.mode === 'colour' ? { mode: 'colour', hue: g.hue, sat: g.sat } : { mode: 'white', cct: Math.max(l.cctMin, Math.min(l.cctMax, g.cct)), ...(l.gm ? { tint: g.tint } : {}) };
+    svc.set(l.id, p); Object.assign(l, p);
+  }
+}
+function groupTo(v) { svc.setGroupLevel(v); for (const x of svc.lights()) { const y = get(x.id); if (y) y.bri = x.bri; } }
 const get = (id) => LS.find((l) => l.id === id) || null;
 const cur = () => get(S.sel) || LS[0] || null;
 const okCount = () => LS.filter((l) => l.st.k === 'ok').length;
@@ -79,6 +96,8 @@ const I = {
   fx: svg('<path d="M12 2.5L5 12.5h5.5l-1 7 7-10h-5.5z"/>'),
   updown: svg('<path d="M7 9V3M4 6l3-3 3 3M15 13v6M12 16l3 3 3-3"/>'),
   up: svg('<path d="M4 14l7-7 7 7"/>'), down: svg('<path d="M4 8l7 7 7-7"/>'),
+  group: svg('<circle cx="8.5" cy="8.5" r="5.3"/><circle cx="13.5" cy="13.5" r="5.3"/>'),
+  left: svg('<path d="M14 4l-7 7 7 7"/>'), right: svg('<path d="M8 4l7 7-7 7"/>'),
   list: svg('<path d="M3 5h16M3 11h16M3 17h16"/>'),
   plug: svg('<path d="M8 3v4M14 3v4M5.5 7h11v3a5.5 5.5 0 0 1-11 0zM11 15.5V19"/>', 16),
   lock: svg('<rect x="5" y="10" width="12" height="8" rx="2"/><path d="M8 10V7.5a3 3 0 0 1 6 0V10"/>', 18),
@@ -208,9 +227,8 @@ function vLight(withBack) {
   return h + (k === 'held' ? '</div>' : '') + '</div>';
 }
 // The White / Colour controls, shared by one light and by All lights.
-function controls(l, extra = '', master = false) {
+function controls(l, extra = '', bk = 'bri') {
   let h = `<div class="row" style="flex:none;align-items:center"><nav class="seg glass" style="flex:1" aria-label="Mode"><button class="${l.mode === 'white' ? 'on' : ''}" data-act="mode" data-arg="white">White</button><button class="${l.mode === 'colour' ? 'on' : ''}" data-act="mode" data-arg="colour"${l.rgb ? '' : ' disabled style="opacity:.4" aria-label="Colour (this light is white only)"'}>Colour</button></nav>${extra}</div>`;
-  const bk = master ? 'master' : 'bri';
   if (l.mode === 'white') {
     h += `<section class="panel glass fit" style="flex:1.5 0 auto"><div class="ph"><h2 class="lbl">Brightness</h2><span class="num bign" data-t="${bk}"></span></div>`
       + `<div class="row fr l">${fader(bk, 'fill', 'Brightness')}</div>`
@@ -237,7 +255,30 @@ function vMaster(withBack) {
     + `<div class="tt"><h1 style="font-size:24px">All lights</h1><span class="sub">${okCount()} connected light${okCount() === 1 ? ' follows' : 's follow'} this</span></div>`
     + `${tog('toggleAll', '', svc.anyOn(), 'All lights on or off', !withBack)}</header>`;
   const note = m.mode === 'colour' && !m.rgbAll ? '<p class="sub" style="flex:none;padding:0 var(--space-4)">White-only lights keep their white setting.</p>' : '';
-  return h + '<div class="scroll bleed" style="gap:inherit">' + controls(m, '', true) + note + '</div>';
+  return h + '<div class="scroll bleed" style="gap:inherit">' + controls(m, '', 'master') + note + '</div>';
+}
+// Groups, like the scene chips: tap one to switch to it, tap it again to rename, move or delete it.
+function groupChips(g) {
+  if (S.gedit && g.list.some((x) => x.id === S.gedit)) {
+    const i = g.list.findIndex((x) => x.id === S.gedit), x = g.list[i];
+    if (S.gdel) return `<section class="panel glass" style="flex:none"><p style="font-size:17px;line-height:22px;font-weight:700">Delete ${esc(x.name)}? The lights stay as they are.</p><div class="grid" style="grid-template-columns:1fr 1fr;gap:var(--space-10)"><button class="sec" data-act="gKeep">Keep</button><button class="dng solid" data-act="gDelYes">Delete</button></div></section>`;
+    return `<section class="panel glass" style="flex:none"><div class="row"><input class="field" id="gn" maxlength="18" aria-label="Group name" value="${esc(x.name)}" enterkeyhint="done" style="flex:1;min-width:0;height:var(--size-control);font-size:17px"><button class="pri" style="min-height:var(--size-control)" data-act="gDone">Done</button></div>`
+      + `<div class="grid" style="grid-template-columns:1fr 1fr 2fr"><button class="ctl" style="min-height:var(--size-control);display:flex;align-items:center;justify-content:center" data-act="gMove" data-arg="-1" aria-label="Move ${esc(x.name)} left"${i ? '' : ' disabled'}>${I.left}</button><button class="ctl" style="min-height:var(--size-control);display:flex;align-items:center;justify-content:center" data-act="gMove" data-arg="1" aria-label="Move ${esc(x.name)} right"${i < g.list.length - 1 ? '' : ' disabled'}>${I.right}</button><button class="dng" style="min-height:var(--size-control);font-size:15px" data-act="gDel">Delete</button></div></section>`;
+  }
+  return `<div class="chips" aria-label="Groups"><button class="chip add" data-act="gNew">${I.plus}New group</button>${g.list.map((x) => { const on = x.id === g.active; return `<button class="chip glass${on ? ' live' : ''}" data-act="${on ? 'gEdit' : 'gPick'}" data-arg="${esc(x.id)}" aria-pressed="${on}"${on ? ` aria-label="${esc(x.name)}, tap to rename, move or delete"` : ''}>${on ? '<i class="dot"></i>' : ''}${esc(x.name)}</button>`; }).join('')}</div>`;
+}
+function vGroup() {
+  const g = svc.groups, gl = GL(), m = G(), d = svc.dial, n = gl.length, open = S.gpick || !n;
+  let h = `<header class="hdr"><div class="tt"><h1>Group</h1><span class="sub">${d ? (d.on ? 'Dimmer connected' : 'Dimmer not connected') : 'One set of controls'}</span></div>${n ? tog('gToggle', '', m.on, 'Group on or off', true) : ''}</header>` + banners();
+  if (!LS.length) return h + empty();
+  if (!g.ready) return h + '<section class="panel glass" style="flex:none"><p style="font-size:17px;line-height:24px">Groups show here once the hub answers.</p></section>';
+  h += '<div class="scroll bleed page lpage">' + groupChips(g)
+    + `<section class="panel glass" style="flex:none"><div class="ph" style="align-items:center"><h2 class="lbl">Lights · ${n} of ${LS.length}</h2>${n ? `<button class="sec ed" data-act="gChange" aria-expanded="${open}">${open ? 'Done' : 'Change'}</button>` : ''}</div>`
+    + (open ? `${n ? '' : '<p class="sub">Tap the lights to control together.</p>'}<div class="fxl">${LS.map((l) => `<button class="fxlc${l.grp ? ' on' : ''}" data-act="gLight" data-arg="${esc(l.id)}" aria-pressed="${l.grp}"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${esc(l.name)}</button>`).join('')}</div>`
+      : `<div class="gls" role="list">${gl.map((l) => `<span class="bchip" role="listitem" aria-label="${esc(l.name)}"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${l.st.k === 'ok' ? `<b class="num" data-t="b_${l.id}"></b>` : stat(l)}</span>`).join('')}</div>`)
+    + (n ? `<div class="row" style="flex:none;min-height:var(--size-touch-min);align-items:center;justify-content:space-between;gap:var(--space-12)"><span class="tx"><b style="font-size:16px;line-height:20px">Match all</b><span class="sub">${g.group.match ? 'Every light has the same brightness' : 'Lights keep their balance'}</span></span>${tog('gMatch', '', !!g.group.match, 'Match all: the same brightness for every light in the group')}</div>` : '') + '</section>';
+  if (n) h += controls(m, '', 'grp') + (m.mode === 'colour' && !m.rgbAll ? '<p class="sub" style="flex:none;padding:0 var(--space-4)">White-only lights keep their white setting.</p>' : '');
+  return h + '</div>';
 }
 function vLightSet() {
   const l = cur(); if (!l) return '';
@@ -267,15 +308,14 @@ function netRow(n, saved, hb) {
   const here = n === hb.wifi, info = svc.netInfo(n);
   return `<button class="net${here || S.pick === n ? ' on' : ''}" data-act="${saved ? 'netJoinSaved' : 'netPick'}" data-arg="${esc(n)}"><span>${esc(n)}</span>${here ? '<b style="font-size:13px;color:var(--ok)">Hub is here</b>' : hb.joining === n ? '<i class="spin"></i>' : ''}${info.lock ? I.lock : ''}${sigBars(rssiBars(info.rssi) || 1, 18)}</button>`;
 }
-// The dial box: tick the lights its knob dims. Every other light is left alone.
+// The dial box. Which lights it controls is the Group page's choice.
 function dialPanel() {
   const d = svc.dial;
   if (!d) return '';
-  const n = LS.filter((l) => l.dial).length;
-  return `<section class="panel glass fit" style="flex:none"><div class="ph"><h2 class="lbl">Dial · ${n} of ${LS.length} lights</h2><b style="font-size:14px;color:var(${d.on ? '--ok' : '--text-muted'})">${d.on ? 'Connected' : 'Not connected'}</b></div>`
-    + (LS.length ? `<div class="fxl">${LS.map((l) => `<button class="fxlc${l.dial ? ' on' : ''}" data-act="dialLight" data-arg="${esc(l.id)}" aria-pressed="${l.dial}"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${esc(l.name)}</button>`).join('')}</div>` : '<p class="sub">No lights yet.</p>')
+  const g = svc.groups.group, n = GL().length;
+  return `<section class="panel glass fit" style="flex:none"><div class="ph"><h2 class="lbl">Dimmer</h2><b style="font-size:14px;color:var(${d.on ? '--ok' : '--text-muted'})">${d.on ? 'Connected' : 'Not connected'}</b></div>`
+    + `<div class="row" style="flex:none;min-height:var(--size-touch-min);align-items:center;justify-content:space-between;gap:var(--space-12)"><span class="tx" style="flex:1"><b style="font-size:16px;line-height:20px">${g && n ? `Controls ${esc(g.name)}` : 'No lights chosen'}</b><span class="sub">${g && n ? `${n} light${n === 1 ? '' : 's'}` : 'Choose them on the Group page'}</span></span><button class="sec ed" data-act="nav" data-arg="group">${g && n ? 'Change' : 'Choose'}</button></div>`
     + `<h2 class="lbl">Each click changes brightness by</h2><div class="grid" style="flex:none;grid-template-columns:repeat(5,1fr);gap:var(--space-6)">${[1, 2, 5, 10, 20].map((v) => { const on = (d.step || 1) === v; return `<button class="ctl preb${on ? ' on' : ''}" data-act="dialStep" data-arg="${v}" aria-pressed="${on}">${v}%</button>`; }).join('')}</div>`
-    + `<div class="row" style="flex:none;min-height:var(--size-touch-min);align-items:center;justify-content:space-between;gap:var(--space-12)"><span class="tx"><b style="font-size:16px;line-height:20px">Match all</b><span class="sub">${d.match ? 'Ticked lights share one brightness' : 'Each light keeps its own level'}</span></span>${tog('dialMatch', '', !!d.match, 'Match all ticked lights to the same brightness')}</div>`
     + `<div class="row" style="flex:none;min-height:var(--size-touch-min);align-items:center;justify-content:space-between;gap:var(--space-12)"><span style="font-size:16px;font-weight:600">Press switches lights on and off</span>${tog('dialPress', '', !d.lock, 'Pressing the dial switches its lights on and off')}</div></section>`;
 }
 function vHub(noSeg) {
@@ -342,17 +382,18 @@ function vFx() {
   return h;
 }
 function tabs(cls) {
-  const p = S.page === 'hub' || S.page === 'display' || S.page === 'fx' ? S.page : 'lights';
-  return `<nav class="seg glass ${cls}" aria-label="Sections">${[['lights', 'Lights', I.lights], ['fx', 'FX', I.fx], ['hub', 'Hub', I.wifi], ['display', 'Display', I.scenes]].map((t) => `<button class="${p === t[0] ? 'on' : ''}" data-act="nav" data-arg="${t[0]}">${t[2]}${t[1]}</button>`).join('')}</nav>`;
+  const p = ['group', 'fx', 'hub', 'display'].includes(S.page) ? S.page : 'lights';
+  return `<nav class="seg glass ${cls}" aria-label="Sections">${[['lights', 'Lights', I.lights], ['group', 'Group', I.group], ['fx', 'FX', I.fx], ['hub', 'Hub', I.wifi], ['display', 'Display', I.scenes]].map((t) => `<button class="${p === t[0] ? 'on' : ''}" data-act="nav" data-arg="${t[0]}">${t[2]}${t[1]}</button>`).join('')}</nav>`;
 }
 
 /* ---------- live bindings: faders and readouts follow the light without a full redraw ---------- */
 let F = {}, B = {}, TILEF = () => {};
 function bind() {
-  const L = () => (inMaster() ? M() : cur() || {});
-  const put = (patch) => { if (inMaster()) return setAll(patch); const l = cur(); if (!l) return; svc.set(l.id, patch); Object.assign(l, patch); };
+  const L = () => (inMaster() ? M() : onGroup() ? G() : cur() || {});
+  const put = (patch) => { if (inMaster()) return setAll(patch); if (onGroup()) return setGroup(patch); const l = cur(); if (!l) return; svc.set(l.id, patch); Object.assign(l, patch); };
   F = {
     master: { min: 0, max: 100, step: 1, get: () => svc.master, set: (v) => svc.setMaster(v) },
+    grp: { min: 0, max: 100, step: 1, get: () => svc.groupLevel, set: groupTo },
     bri: { min: 0, max: 100, step: 1, get: () => L().bri, set: (v) => put({ bri: v }) },
     cct: { min: L().cctMin || 2700, max: L().cctMax || 6500, step: 100, get: () => L().cct, set: (v) => put({ cct: v }) },
     tint: { min: -10, max: 10, step: 1, get: () => L().tint, set: (v) => put({ tint: v }) },
@@ -364,7 +405,7 @@ function bind() {
     B['b_' + x.id] = () => { const y = get(x.id) || x; return y.st.k === 'ok' && y.on ? y.bri + '%' : 'OFF'; };
   } };
   B = {
-    master: () => svc.master + '%', bri: () => L().bri + '%', cct: () => L().cct + 'K',
+    master: () => svc.master + '%', grp: () => svc.groupLevel + '%', bri: () => L().bri + '%', cct: () => L().cct + 'K',
     tint: () => { const t = L().tint; return t === 0 ? '0' : t < 0 ? 'G' + -t : 'M' + t; }, hue: () => L().hue + '°', sat: () => L().sat + '%',
     swatch: () => css(rgbOf(L())), satgrad: () => `linear-gradient(90deg,#fff,hsl(${L().hue},100%,50%))`,
     mswatch: () => css(rgbOf(M())),
@@ -418,17 +459,17 @@ function render() {
   if ((S.page === 'light' || S.page === 'lightset') && !cur()) S.page = 'lights';
   bind();
   const keep = {};
-  ['nm', 'sn', 'se', 'sr', 'pw', 'ap'].forEach((id) => { const el = document.getElementById(id); if (el) keep[id] = [el.value, document.activeElement === el]; });
+  ['nm', 'sn', 'se', 'sr', 'gn', 'pw', 'ap'].forEach((id) => { const el = document.getElementById(id); if (el) keep[id] = [el.value, document.activeElement === el]; });
   let h;
   if (isLap) {
     h = `<header class="hdr"><div class="tt"><h1>${svc.servedByHub ? 'Studio Lights' : `<img class="logo" src="logo-on-${S.theme === 'light' || S.theme === 'day' ? 'light' : 'dark'}.svg" alt="Studio Lights">`}</h1><span class="sub">${subLine()}${svc.live ? ' · ' + esc(svc.live) + ' is live' : ''}</span></div>${ctrlSeg()}${tabs('')}<button class="tb glass" data-act="addOpen" style="display:flex;align-items:center;gap:var(--space-8)">${I.plus}Add light</button></header><div class="split">`;
-    if (S.page === 'fx') h += `<div class="col">${vFx()}</div><div class="col">${vList(null)}</div>`;
+    if (S.page === 'fx' || onGroup()) h += `<div class="col">${onGroup() ? vGroup() : vFx()}</div><div class="col">${vList(null)}</div>`;
     else if (S.page === 'hub' || S.page === 'display') h += `<div class="col">${vHub(true)}</div><div class="col">${vDisplay()}</div>`;
     else h += `<div class="col">${vList(inMaster() ? null : S.sel)}</div><div class="col">${LS.length ? (inMaster() ? vMaster(false) : S.page === 'lightset' ? vLightSet() : vLight(false)) : ''}</div>`;
     h += '</div>';
   } else {
-    const v = S.page === 'master' ? vMaster(true) : S.page === 'light' ? vLight(true) : S.page === 'lightset' ? vLightSet() : S.page === 'hub' ? vHub() : S.page === 'display' ? vDisplay() : S.page === 'fx' ? vFx() : vLights();
-    h = `<div class="col">${v}</div>${S.page === 'lights' || S.page === 'hub' || S.page === 'display' || S.page === 'fx' ? tabs('tabs four') : ''}`;
+    const v = S.page === 'master' ? vMaster(true) : S.page === 'light' ? vLight(true) : S.page === 'lightset' ? vLightSet() : S.page === 'hub' ? vHub() : S.page === 'display' ? vDisplay() : S.page === 'fx' ? vFx() : onGroup() ? vGroup() : vLights();
+    h = `<div class="col">${v}</div>${['lights', 'group', 'fx', 'hub', 'display'].includes(S.page) ? tabs('tabs four') : ''}`;
   }
   // Update the screen in place: only the bits that changed are touched, so scrolling, focus and the
   // keyboard stay exactly where they are. A new page starts fresh (and at the top).
@@ -442,7 +483,7 @@ function render() {
 /* ---------- actions ---------- */
 const val = (id) => document.getElementById(id)?.value.trim() || '';
 const A = {
-  nav(p) { S.page = p; S.confirm = false; S.nameSaved = false; S.naming = false; S.edit = null; S.passEdit = false; if (p === 'light' || p === 'lightset') history.pushState({ p }, ''); },
+  nav(p) { S.page = p; S.confirm = false; S.nameSaved = false; S.naming = false; S.edit = null; S.passEdit = false; S.gedit = null; S.gdel = false; S.gpick = false; if (p === 'light' || p === 'lightset') history.pushState({ p }, ''); },
   ctrl(m) { svc.setCtrl(m); },
   helpAct() { svc.switchHelp?.run(); },
   bannerAct(i) { svc.banners()[+i]?.run(); },
@@ -453,16 +494,25 @@ const A = {
   open(id) { S.sel = id; S.confirm = false; if (!lap()) { S.page = 'light'; history.pushState({ p: 'light' }, ''); } else if (S.page !== 'lights' && S.page !== 'light' && S.page !== 'lightset') S.page = 'lights'; else S.page = 'light'; },
   toggle(id) { const l = get(id); if (l && l.st.k === 'ok') svc.set(id, { on: !l.on }); },
   toggleAll() { svc.allOnOff(); },
-  step(d) { if (inMaster()) return svc.setMaster(Math.max(0, Math.min(100, svc.master + +d))); const l = cur(); if (l) svc.set(l.id, { bri: Math.max(0, Math.min(100, l.bri + +d)) }); },
-  preset(k) { if (inMaster()) return setAll({ mode: 'white', cct: +k }); svc.set(S.sel, { cct: +k }); },
-  tintStep(d) { if (inMaster()) return setAll({ tint: Math.max(-10, Math.min(10, MS.tint + +d)) }); const l = cur(); if (l) svc.set(l.id, { tint: Math.max(-10, Math.min(10, l.tint + +d)) }); },
-  mode(m) { if (inMaster()) return setAll({ mode: m }); svc.set(S.sel, { mode: m }); },
-  cpreset(h) { if (inMaster()) return setAll({ mode: 'colour', hue: +h, sat: 100 }); svc.set(S.sel, { mode: 'colour', hue: +h, sat: 100 }); },
+  step(d) { if (inMaster()) return svc.setMaster(Math.max(0, Math.min(100, svc.master + +d))); if (onGroup()) return groupTo(Math.max(0, Math.min(100, svc.groupLevel + +d))); const l = cur(); if (l) svc.set(l.id, { bri: Math.max(0, Math.min(100, l.bri + +d)) }); },
+  preset(k) { if (inMaster()) return setAll({ mode: 'white', cct: +k }); if (onGroup()) return setGroup({ mode: 'white', cct: +k }); svc.set(S.sel, { cct: +k }); },
+  tintStep(d) { if (inMaster()) return setAll({ tint: Math.max(-10, Math.min(10, MS.tint + +d)) }); if (onGroup()) return setGroup({ tint: Math.max(-10, Math.min(10, G().tint + +d)) }); const l = cur(); if (l) svc.set(l.id, { tint: Math.max(-10, Math.min(10, l.tint + +d)) }); },
+  mode(m) { if (inMaster()) return setAll({ mode: m }); if (onGroup()) return setGroup({ mode: m }); svc.set(S.sel, { mode: m }); },
+  cpreset(h) { if (inMaster()) return setAll({ mode: 'colour', hue: +h, sat: 100 }); if (onGroup()) return setGroup({ mode: 'colour', hue: +h, sat: 100 }); svc.set(S.sel, { mode: 'colour', hue: +h, sat: 100 }); },
   fxPick(id) { svc.fx.pick(id); },
   fxLight(k) { svc.fx.toggleLight(k); },
-  dialLight(id) { const l = get(id); if (l) svc.setDial(id, !l.dial); },
+  gPick(id) { svc.pickGroup(id); S.gpick = false; },
+  gNew() { svc.addGroup(); S.gpick = true; },
+  gEdit(id) { S.gedit = id; S.gdel = false; },
+  gDone() { const n = val('gn'); if (n) svc.renameGroup(S.gedit, n); S.gedit = null; },
+  gMove(d) { svc.moveGroup(S.gedit, +d); },
+  gDel() { S.gdel = true; }, gKeep() { S.gdel = false; },
+  gDelYes() { svc.deleteGroup(S.gedit); S.gedit = null; S.gdel = false; },
+  gChange() { S.gpick = !(S.gpick || !GL().length); },
+  gLight(id) { if (!GL().length) S.gpick = true; svc.toggleGroupLight(id); },
+  gMatch() { svc.setGroupMatch(!svc.groups.group?.match); },
+  gToggle() { svc.groupOnOff(); },
   dialStep(v) { svc.setDialStep(+v); },
-  dialMatch() { svc.setDialMatch(!svc.dial?.match); },
   dialPress() { svc.setDialLock(!svc.dial?.lock); },
   fxCol(v) { svc.fx.set('useColour', v === '1'); },
   fxStart() { svc.fx.start(); }, fxStop() { svc.fx.stop(); },
@@ -530,6 +580,7 @@ app.addEventListener('keydown', (e) => {
   if (enter && e.target.id === 'nm') { A.saveName(); render(); }
   if (enter && e.target.id === 'se') { A.sceneRename(); render(); }
   if (enter && e.target.id === 'sr') { A.scRenSave(); render(); }
+  if (enter && e.target.id === 'gn') { A.gDone(); render(); }
   if (enter && e.target.id === 'pw') { A.netJoin(); render(); }
   if (enter && e.target.id === 'ap') { A.apSave(); render(); }
   const f = e.target.closest?.('.fader'); if (!f) return;

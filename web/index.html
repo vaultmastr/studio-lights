@@ -38,7 +38,7 @@ button:disabled{opacity:.45;cursor:default}
 /* A whole screen that scrolls when it is taller than the phone: its panels keep their content height. */
 .scroll.page{gap:inherit}
 .scroll.page>*{flex-shrink:0!important;min-height:auto!important}
-/* Tab bar with four sections (Lights, FX, Hub, Display): icon over label so each fits at 375px. */
+/* Tab bar with five sections (Lights, Group, FX, Hub, Display): icon over label so each fits at 375px. */
 .tabs.four button{flex-direction:column;gap:var(--space-2);height:var(--size-control-lg);padding:0 var(--space-4);font-size:13px}
 @media (max-height:720px){.tabs.four button{height:var(--size-control)}}
 /* FX: effect cards, light picks and the Start / Stop button. */
@@ -53,6 +53,10 @@ button:disabled{opacity:.45;cursor:default}
 .fxgo{display:flex;align-items:center;justify-content:center;gap:var(--space-6);min-width:112px;background:var(--accent);color:var(--on-accent);font-size:17px}
 .fxgo.stop{background:var(--bad);color:var(--on-bad)}
 .fxgo:disabled{opacity:.4}
+/* Group page: the group's lights at a glance (their names are under Change). */
+.gls{flex:none;display:flex;flex-wrap:wrap;gap:var(--space-6)}
+.gls .num{font-size:14px}
+.gls .st{font-size:13px}
 /* A light's live output, small (FX light picks, master chips). */
 /* The logo in the laptop header, in place of the typed name. */
 .hdr h1 .logo{display:block;height:var(--size-control-sm);width:auto}
@@ -87,7 +91,7 @@ button:disabled{opacity:.45;cursor:default}
 /* Scenes wrap onto as many lines as they need: every scene is visible, nothing to swipe. */
 .lpage .chips{flex-wrap:wrap;overflow:visible;margin:0;padding:0;pointer-events:auto}
 .tools{flex:none;align-items:center;gap:var(--space-8)}
-.tools .ed{min-height:var(--size-touch-min);height:var(--size-touch-min);padding:0 var(--space-16);font-size:15px}
+.sec.ed{flex:none;min-height:var(--size-touch-min);height:var(--size-touch-min);padding:0 var(--space-16);font-size:15px}
 .sl-root.lap .scn .chips{margin-left:calc(-1*var(--space-12));padding-left:var(--space-12)}
 .vseg{padding:3px;border-radius:var(--radius-md)}
 .vseg button{width:var(--size-touch-min);height:var(--size-touch-min);padding:0;border-radius:var(--radius-sm)}

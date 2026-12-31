@@ -547,7 +547,8 @@ class Hub {
       if (this.looking && seen.size > this.looking.before) this.looking.found = seen.size - this.looking.before;
       this.known = seen; changed();
     }
-    if (m.t === 'state') { const l = lights.get(`hub:${this.addr}:${m.id}`); if (l && !userHolds(l)) { Object.assign(l.state, m.state); render(l); } }
+    if (m.t === 'state') { const l = lights.get(`hub:${this.addr}:${m.id}`); if (l) this.heard(l, m.state); }
+    if (m.t === 'groups' && Array.isArray(m.groups)) { this.groups = { groups: m.groups, active: m.active || '' }; changed(); }
     if (m.t === 'error') notice(`${this.name}: ${m.msg}`);
     if (m.t === 'joined') {
       // A light just found by Look for lights is connected: the hub flashes it so you can see which one.
@@ -555,6 +556,12 @@ class Hub {
       notice(`${m.name || 'New light'} joined. It’s flashing now.`);
       flashing.add(id); changed(); setTimeout(() => { flashing.delete(id); changed(); }, 2300);
     }
+  }
+  // What the hub says a light is doing. While someone here is moving it, that waits until they let go.
+  heard(l, state) {
+    clearTimeout(l.lateT);
+    if (userHolds(l)) { l.lateT = setTimeout(() => this.heard(l, state), 300); return; }
+    Object.assign(l.state, state); render(l);
   }
   upsert(r) {
     const id = `hub:${this.addr}:${r.id}`;
@@ -564,9 +571,8 @@ class Hub {
     l.rssi = r.connected ? r.rssi || 0 : 0;
     l.bat = r.bat ?? null; l.pw = r.pw || null;
     l.ext = r.connected && r.via ? r.via : ''; // driven by a range extender
-    l.dial = !!r.dial; // ticked for the dial box
     l.hubMeta = { ...(r.role != null ? { role: r.role } : {}), ...(r.tag ? { tag: r.tag } : {}) }; l.model = r.kind === 'smallrig' ? 'RC 60C' : '';
-    if (!userHolds(l)) Object.assign(l.state, r.state || {});
+    if (!userHolds(l)) { clearTimeout(l.lateT); Object.assign(l.state, r.state || {}); }
     l.status = r.connected ? 'ok' : 'wait'; l.error = r.connected ? '' : (r.error || 'Hub is connecting…');
     l.progress = r.progress ?? null; l.retrying = !r.connected && /Not reachable/.test(r.error || '');
     l.away = r.connected ? null : r.away ?? null; // true: no answer for a few tries, so it's off
@@ -710,7 +716,7 @@ function viewOf(l) {
   return {
     id: l.id, key: keyOf(l), name: l.name, role: m.role, tag: m.tag, model: modelOf(l), brand: brandOf(l),
     via: l instanceof HubLight ? 'hub' : l instanceof DemoLight ? (l.via || 'direct') : 'direct',
-    ext: l.ext || '', dial: !!l.dial, flashing: flashing.has(l.id), st, sig: st.k === 'ok' ? sigOf(l) : null, bat: l.bat ?? null, pw: l.pw || null,
+    ext: l.ext || '', grp: inGroup(l), flashing: flashing.has(l.id), st, sig: st.k === 'ok' ? sigOf(l) : null, bat: l.bat ?? null, pw: l.pw || null,
     on: !!s.on, mode: s.mode === 'hsi' && l.caps.rgb ? 'colour' : 'white', bri: s.bri, cct: clampK(l, s.cct), tint: Math.round((s.gm || 0) / 5), hue: s.hue, sat: s.sat,
     rgb: !!l.caps.rgb, gm: l.caps.gm !== false, cctMin: l.caps.cctMin || 2700, cctMax: l.caps.cctMax || 6500,
     neewer: l instanceof BleNeewerLight || (l instanceof HubLight && !!l.cfg),
@@ -1000,10 +1006,45 @@ function fxStop(restore = true) {
 // A light you change by hand leaves the effect (and keeps what you set).
 function fxRelease(id) { if (!fxRun.running) return; fxRun.lights = fxRun.lights.filter((x) => x.id !== id); fx.keep?.delete(id); if (!fxRun.lights.length) fxStop(false); }
 
-// The demo's stand-in for what the hub does.
-function demoMatch(except) {
-  const ls = visible().filter((l) => l.dial), pickFrom = ls.filter((l) => l !== except), on = pickFrom.filter((l) => l.state.on);
-  const v = Math.max(...(on.length ? on : pickFrom).map((l) => l.state.bri)); if (v >= 0) for (const l of ls) l.set({ bri: v });
+// ---------- groups (Group page): several lights controlled as one ----------
+// On the hub they're kept by the hub, so every phone and the dial share them, and the hub moves the
+// lights (firmware/common/DialProto has the same rules). Direct and the demo keep and move their own.
+let ownGroups = store.get('sl.groups', null) || { groups: [], active: '' };
+let demoGroups = { groups: [], active: '' };
+const onHub = () => !demo && ctrl === 'hub';
+const groupStore = () => (demo ? demoGroups : onHub() ? theHub()?.groups || { groups: [], active: '' } : ownGroups);
+const activeGroup = () => { const g = groupStore(); return g.groups.find((x) => x.id === g.active) || g.groups[0] || null; };
+const inGroup = (l) => !!activeGroup()?.lights.includes(keyOf(l));
+const groupLights = () => visible().filter(inGroup);
+function saveGroups(groups, active) {
+  const g = { groups, active: groups.some((x) => x.id === active) ? active : groups[0]?.id || '' };
+  if (demo) demoGroups = g;
+  else if (onHub()) { const h = theHub(); if (!h?.ok) return notice('The hub isn’t answering, so the group wasn’t changed.'); h.groups = g; h.send({ t: 'groups', ...g }); }
+  else { ownGroups = g; store.set('sl.groups', g); }
+  changed();
+}
+const editGroup = (id, patch) => { const g = groupStore(); saveGroups(g.groups.map((x) => (x.id === id ? { ...x, ...patch } : x)), g.active); };
+const levelOf = (ls) => { const on = ls.filter((l) => l.state.on); return Math.max(0, ...(on.length ? on : ls).map((l) => l.state.bri)); };
+// Each light's share of the level, taken afresh only when something else has changed a light since.
+function moveGroup(ls, v, match) {
+  const top = levelOf(ls), as = activeGroup()?.id;
+  if (match) for (const l of ls) l.share = 1;
+  else if (top && ls.some((l) => l.gset !== l.state.bri || l.gon !== l.state.on || l.gof !== as)) for (const l of ls) l.share = l.state.bri / top;
+  for (const l of ls) {
+    const s = l.share ?? 1, bri = clamp(Math.max(v >= 1 && s > 0 ? 1 : 0, Math.round(s * v)), 0, 100);
+    l.touched = performance.now(); delete l.trim; fxRelease(l.id);
+    l.gset = bri; l.gon = l.state.on; l.gof = as;
+    if (bri === l.state.bri) continue;
+    if (l instanceof HubLight) { l.state.bri = bri; render(l); } else l.set({ bri });
+  }
+  setLive(null);
+}
+const wasLit = {}; // group id: which lights it switched off
+let glevel = null; // on its way to the hub: at most one every 40 ms, the latest wins
+function sendLevel(v) {
+  if (glevel) { glevel.v = v; return; }
+  theHub()?.send({ t: 'glevel', v }); glevel = { v: null };
+  setTimeout(() => { const n = glevel.v; glevel = null; if (n != null) sendLevel(n); }, 40);
 }
 const svc = {
   onChange(f) { listeners.add(f); },
@@ -1024,11 +1065,6 @@ const svc = {
     fxRelease(id);
     if ('bri' in patch) delete l.trim;
     l.set(UI2(patch)); setLive(null);
-    // Match all: moving one ticked light moves the others with it. (Scenes and effects still set each light.)
-    if ('bri' in patch && l.dial && svc.dial?.match) for (const x of visible()) {
-      if (x === l || !x.dial || !controllable(x)) continue;
-      x.touched = l.touched; fxRelease(x.id); delete x.trim; x.set({ bri: l.state.bri });
-    }
   },
   fix(id) { const l = get(id); const st = l && statusOf(l); if (st?.run) st.run(); changed(); },
   rename(id, name) {
@@ -1037,19 +1073,46 @@ const svc = {
   },
   setRole(id, role) { const l = get(id); if (l) setMeta(l, { role }); },
   setTag(id, tag) { const l = get(id); if (l) setMeta(l, { tag }); },
-  // the dial box: which lights its knob changes, and whether pressing it switches them
-  get dial() { return demo ? { on: true, lock: !!demoHub.dialLock, step: demoHub.dialStep || 1, match: !!demoHub.dialMatch } : (ctrl === 'hub' && theHub()?.dial) || null; },
-  setDial(id, on) {
-    const l = get(id); if (!l) return;
-    l.dial = !!on; if (l instanceof HubLight) l.hub.send({ t: 'config', id: l.remoteId, dial: l.dial }); else if (l.dial && demoHub.dialMatch) demoMatch(l); changed();
+  // groups: the active one is what the Group page and the dial control
+  get groups() { const g = groupStore(), a = activeGroup(); return { list: g.groups, active: a?.id || '', group: a, ready: !onHub() || !!theHub()?.groups }; },
+  get groupLevel() { return levelOf(groupLights()); },
+  setGroupLevel(v) {
+    const ls = groupLights(), match = !!activeGroup()?.match; if (!ls.length) return;
+    moveGroup(ls, v, match); if (onHub()) sendLevel(v);
   },
+  addGroup() {
+    const g = groupStore(), used = new Set(g.groups.map((x) => x.name)); let n = 1; while (used.has('Group ' + n)) n++;
+    const x = { id: 'g' + Date.now().toString(36), name: 'Group ' + n, lights: [], match: true };
+    saveGroups([...g.groups, x], x.id); return x;
+  },
+  pickGroup(id) { saveGroups(groupStore().groups, id); },
+  renameGroup(id, name) { name = (name || '').trim(); if (name) editGroup(id, { name }); },
+  moveGroup(id, d) {
+    const g = groupStore(), l = [...g.groups], i = l.findIndex((x) => x.id === id), j = i + d; if (i < 0 || j < 0 || j >= l.length) return;
+    [l[i], l[j]] = [l[j], l[i]]; saveGroups(l, g.active);
+  },
+  deleteGroup(id) { const g = groupStore(); saveGroups(g.groups.filter((x) => x.id !== id), g.active); },
+  toggleGroupLight(id) {
+    const l = get(id); if (!l) return;
+    const g = activeGroup() || this.addGroup(), k = keyOf(l), add = !g.lights.includes(k), before = groupLights();
+    editGroup(g.id, { lights: add ? [...g.lights, k] : g.lights.filter((x) => x !== k) });
+    if (add && g.match && before.length && !onHub()) l.set({ bri: levelOf(before) }); // the hub fades it there itself
+  },
+  setGroupMatch(match) {
+    const g = activeGroup(); if (!g) return;
+    editGroup(g.id, { match }); if (match && !onHub()) this.setGroupLevel(this.groupLevel);
+  },
+  // Off, and back on to what was on before.
+  groupOnOff() {
+    const all = groupLights(), up = all.filter((l) => statusOf(l).k === 'ok'), ls = up.length ? up : all, g = activeGroup(); if (!ls.length) return;
+    const lit = ls.filter((l) => l.state.on);
+    if (lit.length) { wasLit[g.id] = lit.map(keyOf); for (const l of lit) this.set(l.id, { on: false }); return; }
+    const back = ls.filter((l) => wasLit[g.id]?.includes(keyOf(l))); for (const l of back.length ? back : ls) this.set(l.id, { on: true });
+  },
+  // the dial box: how far one click goes, and whether pressing it switches the group
+  get dial() { return demo ? { on: true, lock: !!demoHub.dialLock, step: demoHub.dialStep || 1 } : (ctrl === 'hub' && theHub()?.dial) || null; },
   setDialStep(step) { // % per click of the knob
     if (demo) demoHub.dialStep = step; else { const h = theHub(); if (!h?.dial) return; h.dial.step = step; h.send({ t: 'dialcfg', step }); }
-    changed();
-  },
-  // Match all: every ticked light at the same brightness. The hub does the matching and fades them there.
-  setDialMatch(match) {
-    if (demo) { demoHub.dialMatch = match; if (match) demoMatch(); } else { const h = theHub(); if (!h?.dial) return; h.dial.match = match; h.send({ t: 'dialcfg', match }); }
     changed();
   },
   setDialLock(lock) {
@@ -1062,7 +1125,9 @@ const svc = {
     const k = keyOf(l);
     l.forget(); lights.delete(l.id);
     let touched = false; for (const sc of scenes) if (sc.lights[k]) { delete sc.lights[k]; touched = true; }
-    if (touched && !demo) saveScenes(); changed();
+    if (touched && !demo) saveScenes();
+    const g = groupStore(); if (g.groups.some((x) => x.lights.includes(k))) saveGroups(g.groups.map((x) => ({ ...x, lights: x.lights.filter((y) => y !== k) })), g.active);
+    changed();
   },
   findProtocol(id) { const l = get(id); if (l && !finding) findProtocol(l); },
   get finding() { return finding; },
