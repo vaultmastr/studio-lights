@@ -310,12 +310,10 @@ function netRow(n, saved, hb) {
   return `<button class="net${here || S.pick === n ? ' on' : ''}" data-act="${saved ? 'netJoinSaved' : 'netPick'}" data-arg="${esc(n)}"><span>${esc(n)}</span>${here ? '<b style="font-size:13px;color:var(--ok)">Hub is here</b>' : hb.joining === n ? '<i class="spin"></i>' : ''}${info.lock ? I.lock : ''}${sigBars(rssiBars(info.rssi) || 1, 18)}</button>`;
 }
 // The dimmer's own page, opened from the Hub page. Which lights it controls is the Group page's choice.
-const dimState = (d) => `<b style="font-size:14px;color:var(${d.on ? '--ok' : '--text-muted'})">${d.on ? 'Connected' : 'Not connected'}</b>`;
 function dimmerRow() {
   const d = svc.dial;
   if (!d) return '';
-  const g = svc.groups.group, n = GL().length;
-  return `<button class="choice" style="flex:none" data-act="nav" data-arg="dimmer"><span class="ic">${I.dial}</span><span class="tx" style="flex:1"><b style="white-space:normal">Dimmer settings</b><span class="sub" style="font-size:14px;overflow-wrap:anywhere">${g && n ? `Controls ${esc(g.name)}` : 'No lights chosen'}</span></span>${dimState(d)}${I.chev}</button>`;
+  return `<button class="choice" data-act="nav" data-arg="dimmer"><span class="ic">${I.dial}</span><span class="tx" style="flex:1"><b>Dimmer</b><span class="sub" style="font-size:14px">Direction, click size, press</span></span><b style="font-size:14px;color:var(${d.on ? '--ok' : '--text-muted'})">${d.on ? 'Connected' : 'Not connected'}</b>${I.chev}</button>`;
 }
 function vDimmer() {
   const d = svc.dial, g = svc.groups.group, n = GL().length;
@@ -325,7 +323,7 @@ function vDimmer() {
   const pick = (act, arg, on, t, st = '') => `<button class="ctl preb${on ? ' on' : ''}"${st} data-act="${act}" data-arg="${arg}" aria-pressed="${on}">${t}</button>`;
   return h + '<div class="scroll bleed page">'
     + `<section class="panel glass" style="flex:none">${row(g && n ? `Controls ${esc(g.name)}` : 'No lights chosen', g && n ? `${n} light${n === 1 ? '' : 's'}` : 'Choose them on the Group page', `<button class="sec ed" data-act="nav" data-arg="group">${g && n ? 'Change' : 'Choose'}</button>`)}</section>`
-    + `<section class="panel glass" style="flex:none"><h2 class="lbl">Turning clockwise</h2><div class="grid" style="flex:none;grid-template-columns:1fr 1fr;gap:var(--space-6)">${pick('dialRev', '0', !d.rev, 'Brighter')}${pick('dialRev', '1', d.rev, 'Dimmer')}</div></section>`
+    + `<section class="panel glass" style="flex:none"><h2 class="lbl">Turning clockwise</h2><div class="grid" style="flex:none;grid-template-columns:1fr 1fr;gap:var(--space-6)">${pick('dialRev', '0', !d.rev, 'Brighter')}${pick('dialRev', '1', d.rev, 'Darker')}</div></section>`
     + `<section class="panel glass" style="flex:none"><h2 class="lbl">Each click changes brightness by</h2><div class="grid" style="flex:none;grid-template-columns:repeat(5,1fr);gap:var(--space-6)">${[1, 2, 5, 10, 20].map((v) => pick('dialStep', v, (d.step || 1) === v, v + '%')).join('')}</div>`
     + row('Never turn down to 0', d.floor ? `Stops at ${d.step || 1}%, lights stay on` : 'Goes to 0%, lights go out', tog('dialFloor', '', !!d.floor, 'Turning the dimmer down stops at its lowest step instead of 0')) + '</section>'
     + `<section class="panel glass" style="flex:none">${row('Press to switch', d.lock ? 'Pressing the knob does nothing' : 'Pressing the knob turns the lights off and on', tog('dialPress', '', !d.lock, 'Pressing the dimmer switches its lights on and off'))}</section></div>`;
