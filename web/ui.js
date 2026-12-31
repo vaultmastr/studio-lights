@@ -316,6 +316,7 @@ function dialPanel() {
   return `<section class="panel glass fit" style="flex:none"><div class="ph"><h2 class="lbl">Dimmer</h2><b style="font-size:14px;color:var(${d.on ? '--ok' : '--text-muted'})">${d.on ? 'Connected' : 'Not connected'}</b></div>`
     + `<div class="row" style="flex:none;min-height:var(--size-touch-min);align-items:center;justify-content:space-between;gap:var(--space-12)"><span class="tx" style="flex:1"><b style="font-size:16px;line-height:20px;white-space:normal;overflow-wrap:anywhere">${g && n ? `Controls ${esc(g.name)}` : 'No lights chosen'}</b><span class="sub">${g && n ? `${n} light${n === 1 ? '' : 's'}` : 'Choose them on the Group page'}</span></span><button class="sec ed" data-act="nav" data-arg="group">${g && n ? 'Change' : 'Choose'}</button></div>`
     + `<h2 class="lbl">Each click changes brightness by</h2><div class="grid" style="flex:none;grid-template-columns:repeat(5,1fr);gap:var(--space-6)">${[1, 2, 5, 10, 20].map((v) => { const on = (d.step || 1) === v; return `<button class="ctl preb${on ? ' on' : ''}" data-act="dialStep" data-arg="${v}" aria-pressed="${on}">${v}%</button>`; }).join('')}</div>`
+    + `<div class="row" style="flex:none;min-height:var(--size-touch-min);align-items:center;justify-content:space-between;gap:var(--space-12)"><span class="tx"><b style="font-size:16px;line-height:20px">Never turn down to 0</b><span class="sub">${d.floor ? `Stops at ${d.step || 1}%, lights stay on` : 'Goes to 0%, lights go out'}</span></span>${tog('dialFloor', '', !!d.floor, 'Turning the dimmer down stops at its lowest step instead of 0')}</div>`
     + `<div class="row" style="flex:none;min-height:var(--size-touch-min);align-items:center;justify-content:space-between;gap:var(--space-12)"><span style="font-size:16px;font-weight:600">Press switches lights on and off</span>${tog('dialPress', '', !d.lock, 'Pressing the dial switches its lights on and off')}</div></section>`;
 }
 function vHub(noSeg) {
@@ -513,6 +514,7 @@ const A = {
   gMatch() { svc.setGroupMatch(!svc.groups.group?.match); },
   gToggle() { svc.groupOnOff(); },
   dialStep(v) { svc.setDialStep(+v); },
+  dialFloor() { svc.setDialFloor(!svc.dial?.floor); },
   dialPress() { svc.setDialLock(!svc.dial?.lock); },
   fxCol(v) { svc.fx.set('useColour', v === '1'); },
   fxStart() { svc.fx.start(); }, fxStop() { svc.fx.stop(); },

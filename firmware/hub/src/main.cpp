@@ -8,7 +8,7 @@
 //   app -> hub  {"t":"set","id":"<id>","on":true,"mode":"cct"|"hsi","bri":0-100,"cct":K,"gm":-50..50,"hue":0-360,"sat":0-100}
 //               {"t":"scan"}   {"t":"forget","id":"<id>"}   {"t":"config","id":"<id>","name":"..","cfg":{..}}
 //               {"t":"wifi","ssid":"..","pass":".."}   {"t":"update"}
-//               {"t":"dialcfg","lock":bool,"step":1-20}: knob press does nothing, % per click
+//               {"t":"dialcfg","lock":bool,"step":1-20,"floor":bool}: knob press does nothing, % per click, turning down stops at one click, not 0
 //               {"t":"groups","groups":[{"id","name","lights":["<id>"],"match":bool}],"active":"<group id>"}: the Group page (also hub -> app)
 //               {"t":"glevel","v":0-100}: the active group's brightness, moved from the app
 //   dial -> hub {"t":"dial"} once linked, then {"t":"dim",..} (see common/DialProto)
@@ -117,8 +117,10 @@ static uint32_t lastUserCmd = 0;
 // The dial box (firmware/dial): linked over the WebSocket, levels over UDP (see DialProto.h).
 static bool dialLock = false;  // pressing the knob does nothing
 static int dialStep = 1;       // % per click of the knob
+static bool dialFloor = true;  // turning down stops at one click (1% at 1%, 5% at 5%), so the lights never go out
+static volatile bool dialSync = false;  // the dial has to start afresh from where its lights are (see tellDial)
 static bool dialMatch = false; // the active group's Match all: its lights share one brightness (see DialProto.h)
-static const int MATCH_FADE = 2, TURN_FADE = 6;  // % per 20 ms: switching it on fades softly, a turn keeps up with the knob
+static const int MATCH_FADE = 2, TURN_FADE = 8;  // % per 20 ms: switching it on fades softly, a turn keeps up with the knob
 static std::vector<uint32_t> dialCids;
 static AsyncUDP dialUdp;
 static dialproto::Seen dialSeen;
@@ -240,7 +242,7 @@ static bool isAway(const Light *l) {
 static String lightsJson() {
   JsonDocument doc;
   doc["t"] = "lights";
-  doc["dial"]["on"] = studionet::dialLinks > 0; doc["dial"]["lock"] = dialLock; doc["dial"]["step"] = dialStep;
+  doc["dial"]["on"] = studionet::dialLinks > 0; doc["dial"]["lock"] = dialLock; doc["dial"]["step"] = dialStep; doc["dial"]["floor"] = dialFloor;
   JsonArray arr = doc["lights"].to<JsonArray>();
   Lock lk;
   for (auto *l : lights) {
@@ -453,7 +455,6 @@ static void loadGroups() {
   groupsBody = ""; serializeJson(d, groupsBody);
   useGroups(d, false);
 }
-static void toDials(const String &s) { std::vector<uint32_t> c; { Lock lk; c = dialCids; } for (auto id : c) ws.text(id, s); }
 static bool setGroups(JsonVariantConst m) {
   JsonDocument d;
   if (!cleanGroups(m, d)) return false;
@@ -462,8 +463,7 @@ static bool setGroups(JsonVariantConst m) {
   { Lock lk; groupsBody = out; useGroups(d, true); }
   prefs.putBytes("groups", out.c_str(), out.length());
   ws.textAll(groupsJson());
-  // The dial keeps its level while it has lights. With none for a moment, it takes the new ones as they are.
-  toDials("{\"t\":\"lights\",\"lights\":[],\"dial\":{\"lock\":" + String(dialLock ? "true" : "false") + ",\"step\":" + String(dialStep) + "}}");
+  dialSync = true;
   ws.textAll(lightsJson());
   markSave();
   return true;
@@ -493,7 +493,7 @@ static void handleDim(JsonObjectConst m) {
   {
     Lock lk;
     if (!dialSeen.fresh(m["s"] | 0u, m["n"] | 0u)) return;
-    dialproto::dialTo(lights, m, TURN_FADE, dialMatch);
+    if (dialproto::dialTo(lights, m, TURN_FADE, dialMatch, dialFloor ? dialStep : 0)) dialSync = true;
     dialproto::eachSwitch(m, [](const char *id, bool on) {
       Light *l = findLight(id);
       if (l && l->dial && l->st.on != on) { l->st.on = on; l->dirty = l->powerDirty = l->tell = true; l->toldAt = 0; }
@@ -561,12 +561,13 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
   if (t == "dialcfg") {
     if (m["lock"].is<bool>()) { dialLock = m["lock"]; prefs.putBool("diallock", dialLock); }
     if (m["step"].is<int>()) { dialStep = clampi(m["step"], 1, 20); prefs.putInt("dialstep", dialStep); }
+    if (m["floor"].is<bool>()) { dialFloor = m["floor"]; prefs.putBool("dialfloor", dialFloor); }
     listDirty = true; return;
   }
   if (t == "groups") { if (!setGroups(m)) wsMsg("error", "The hub couldn't keep that group. Delete one you don't use."); return; }
   if (t == "glevel") {
     if (!m["v"].is<int>()) return;
-    { Lock lk; dialproto::levelTo(lights, clampi(m["v"], 0, 100), TURN_FADE, dialMatch); }
+    { Lock lk; dialproto::levelTo(lights, clampi(m["v"], dialFloor && dialproto::topOf(lights) ? 1 : 0, 100), TURN_FADE, dialMatch); }
     markSave(); return;
   }
   if (t == "ping") { client->text("{\"t\":\"pong\",\"n\":" + String((uint32_t)(m["n"] | 0)) + "}"); return; }
@@ -607,7 +608,7 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
       bool wasOn = l->st.on;
       l->glide = -1;
       stateFromJson(l->st, m.as<JsonVariantConst>());
-      if (l->st.on != wasOn) l->powerDirty = true;
+      if (l->st.on != wasOn) { l->powerDirty = true; if (l->dial) dialSync = true; }  // its level is the brightest light that's on
       l->dirty = true;
     } else if (t == "config") {
       if (m["name"].is<const char *>()) l->name = m["name"].as<String>();
@@ -1201,6 +1202,20 @@ static void tellDialed() {
   }
 }
 
+// The dial keeps its own level while it has lights. With none for a moment, it takes the new ones as they are.
+static void tellDial() {
+  static uint32_t at = 0;
+  if (!dialSync || millis() - at < 20) return;
+  dialSync = false; at = millis();
+  JsonDocument d; d["t"] = "lights"; d["dial"]["lock"] = dialLock; d["dial"]["step"] = dialStep;
+  JsonArray a = d["lights"].to<JsonArray>();
+  String none, all; std::vector<uint32_t> to;
+  serializeJson(d, none);
+  { Lock lk; to = dialCids; dialproto::groupTo(lights, a); }
+  serializeJson(d, all);
+  for (auto id : to) { ws.text(id, none); ws.text(id, all); }
+}
+
 // Writes run in their own task, so a slow connect or a scan in loop() never holds up a slider.
 static void writerTask(void *) {
   for (;;) {
@@ -1223,6 +1238,7 @@ static void writerTask(void *) {
     static uint32_t glideAt = 0;
     if (millis() - glideAt >= dialproto::GLIDE_MS) { glideAt = millis(); Lock lk; dialproto::glideAll(lights); }
     tellDialed();
+    tellDial();
     vTaskDelay(pdMS_TO_TICKS(any ? 1 : 4));
   }
 }
@@ -1555,7 +1571,7 @@ void setup() {
   loadLights();
   ws.onEvent(onWsEvent);
   studionet::server.on("/log", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", logText()); });
-  dialLock = prefs.getBool("diallock", false); dialStep = clampi(prefs.getInt("dialstep", 1), 1, 20);
+  dialLock = prefs.getBool("diallock", false); dialStep = clampi(prefs.getInt("dialstep", 1), 1, 20); dialFloor = prefs.getBool("dialfloor", true);
   if (!isExt) loadGroups();
   studionet::start();
   if (!isExt && dialUdp.listen(dialproto::PORT)) dialUdp.onPacket([](AsyncUDPPacket &p) {
@@ -1564,7 +1580,7 @@ void setup() {
   });
   if (isExt) extBegin();
   startScan();
-  xTaskCreatePinnedToCore(writerTask, "writer", 6144, nullptr, 2, nullptr, 1);
+  xTaskCreatePinnedToCore(writerTask, "writer", 8192, nullptr, 2, nullptr, 1);
   hlog(isExt ? "Studio Lights range extender %s (%s)\n" : "Studio Lights hub %s\n", FW_VERSION, hostName.c_str());
   // Why the last restart happened, kept across restarts: a weak power supply shows up as "power dip".
   {
