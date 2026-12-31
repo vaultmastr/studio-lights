@@ -86,9 +86,9 @@ const I = {
 
 /* ---------- pieces ---------- */
 const tog = (act, arg, on, label, big) => `<button class="tog${on ? ' on' : ''}${big ? ' big' : ''}" data-act="${act}" data-arg="${esc(arg)}" role="switch" aria-checked="${on}" aria-label="${esc(label)}"></button>`;
-const COLOR = { ok: '--ok', connecting: '--accent', reconnecting: '--warn', held: '--warn', pick: '--warn', range: '--bad', failed: '--bad', off: '--bad', offline: '--bad' };
+const COLOR = { ok: '--ok', connecting: '--accent', reconnecting: '--warn', held: '--warn', pick: '--warn', range: '--bad', away: '--text-muted', failed: '--bad', off: '--bad', offline: '--bad' };
 function stat(l) {
-  const k = l.st.k, ring = ['range', 'held', 'pick', 'failed', 'off', 'offline'].includes(k);
+  const k = l.st.k, ring = ['range', 'away', 'held', 'pick', 'failed', 'off', 'offline'].includes(k);
   return `<span class="st" style="color:var(${COLOR[k]})">${k === 'ok' ? '<i class="dot"></i>' : ring ? '<i class="dot" style="background:none;border:2px solid currentColor"></i>' : '<i class="spin"></i>'}${esc(l.st.label)}</span>`;
 }
 const fader = (key, cls, label, bg) => `<div class="fader ${cls}" data-f="${key}" data-p="${key}" tabindex="0" role="slider" aria-label="${label}"${bg ? ` data-bg="${bg}"` : ''}></div>`;

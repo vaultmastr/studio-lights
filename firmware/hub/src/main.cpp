@@ -223,6 +223,12 @@ static void cfgFromJson(NeewerCfg &c, JsonVariantConst v) {
   if (v["model"].is<const char *>()) c.model = v["model"].as<String>();
 }
 
+// Not answering for a few tries: the app shows it as Off. It is still listened for, and comes back by
+// itself. A light with a real problem (pairing refused, no Bluetooth slot left) says that instead.
+static bool isAway(const Light *l) {
+  return l->tries >= 3 && l->progress < 0 && !l->unprovisioned &&
+         (!l->err.length() || l->err.startsWith("Not reachable") || l->err.startsWith("Reconnecting") || l->err.startsWith("Connecting"));
+}
 static String lightsJson() {
   JsonDocument doc;
   doc["t"] = "lights";
@@ -244,6 +250,7 @@ static String lightsJson() {
     else if (viaExt && l->viaRssi) o["rssi"] = l->viaRssi;
     if (l->bat >= 0) o["bat"] = l->bat;
     if (!viaExt && l->err.length()) o["error"] = l->err;
+    if (!l->ctl && !viaExt) o["away"] = isAway(l);
     if (!viaExt && l->progress >= 0) o["progress"] = l->progress;
     JsonObject caps = o["caps"].to<JsonObject>();
     if (sr) { caps["rgb"] = true; caps["gm"] = true; caps["cctMin"] = 2700; caps["cctMax"] = 6500; }

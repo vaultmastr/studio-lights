@@ -569,6 +569,7 @@ class Hub {
     if (!userHolds(l)) Object.assign(l.state, r.state || {});
     l.status = r.connected ? 'ok' : 'wait'; l.error = r.connected ? '' : (r.error || 'Hub is connecting…');
     l.progress = r.progress ?? null; l.retrying = !r.connected && /Not reachable/.test(r.error || '');
+    l.away = r.connected ? null : r.away ?? null; // true: no answer for a few tries, so it's off
     render(l); return l;
   }
   sendSet(remoteId, state) {
@@ -655,7 +656,11 @@ function persist(l) {
   else if (l instanceof SmallRigLight) saveSr();
   else if (l.needsPick) { const m = l.needsPick === 'sr' ? srSaved : bleSaved; if (m[l.devId]) { m[l.devId].name = l.name; store.set(l.needsPick === 'sr' ? 'sl.sr' : 'sl.ble', m); } }
 }
-function retryNow(l) { l.tries = 0; l.fatal = false; l.pairFails = 0; l.cancelled = false; l.wanted = true; l.connect?.(); }
+// No answer after a few tries. The hub says so itself; a phone counts its own tries.
+const isAway = (l) => (l instanceof HubLight ? l.away === true && !(Date.now() - l.askedAt < 8000) : l.retrying && l.tries >= 3 && l.progress == null);
+function retryNow(l) {
+  if (l instanceof HubLight) { l.askedAt = Date.now(); setTimeout(changed, 8100); } // show it looking for a moment
+  l.tries = 0; l.fatal = false; l.pairFails = 0; l.cancelled = false; l.wanted = true; l.connect?.(); }
 function cancelConnect(l) {
   l.cancelled = true; l.wanted = false; l.fatal = true; clearTimeout(l.retryT);
   try { l.device?.gatt.disconnect(); } catch {}
@@ -669,7 +674,7 @@ function heldByHub(l) {
 }
 let hubSeen = null; // what the quiet hub check in Bluefy last saw
 
-// Status for a light: kind (ok, connecting, reconnecting, range, held, pick, failed, off, offline),
+// Status for a light: kind (ok, connecting, reconnecting, range, away, held, pick, failed, off, offline),
 // a label, one fix (label + what it does) and a sentence for the light screen.
 function statusOf(l) {
   const n = l.name, retry = () => retryNow(l);
@@ -678,6 +683,11 @@ function statusOf(l) {
   if (l.needsRepick) return { k: 'pick', label: 'Almost paired', fix: 'Pick again', run: () => addBleLight(false, 'smallrig'), why: l.error };
   if (l.status === 'ok') return { k: heldByHub(l) ? 'held' : 'ok', label: 'Connected' };
   if (heldByHub(l)) return { k: 'held', label: 'Held by hub', fix: 'Use hub', run: () => svc.setCtrl('hub'), why: 'Hub is holding this light – turn the hub off to control it directly.' };
+  if (l.status !== 'off' || !(l instanceof HubLight)) {
+    if (isAway(l)) return { k: 'away', label: 'Off', fix: 'Try now', quiet: true, run: retry, why: isDirect(l) && l.hubKey ? `No answer from ${n}. It’s off, or the hub is holding it.` : `No answer from ${n}. It’s off or out of range. It comes back by itself when it’s on.` };
+    if (l instanceof HubLight && l.retrying && l.away === false) return { k: 'reconnecting', label: 'Reconnecting', fix: 'Retry now', run: retry, why: 'Signal dropped. Trying again automatically.' };
+    if (l instanceof HubLight && l.away && l.retrying) return { k: 'connecting', label: 'Looking', fix: null, why: `Looking for ${n}.` };
+  }
   if (l.status === 'wait' && /Reconnect/.test(l.error)) return { k: 'reconnecting', label: 'Reconnecting', fix: 'Retry now', run: retry, why: 'Signal dropped. Trying again automatically.' };
   if (l.status === 'wait' && l.progress != null) return { k: 'connecting', label: 'Pairing', fix: isDirect(l) ? 'Cancel' : null, quiet: true, run: () => cancelConnect(l), why: l.error, progress: l.progress };
   if (l.retrying) return { k: 'range', label: 'Out of range', fix: 'Scan again', run: retry, why: isDirect(l) && l.hubKey ? `Can’t reach ${n}. If the hub is on, it’s holding this light – turn the hub off to control it directly.` : `Can’t reach ${n}. Move closer, then scan.` };
@@ -922,7 +932,7 @@ function startDemo() {
     new DemoLight('demo-fill', 'Smallrig 60C Mesh Device', 'RC 60C', 'SmallRig', { bri: 45, cct: 4300 }, { sig: 2, via: 'hub', pw: 'mains' }),
     new DemoLight('demo-hair', 'Hair', 'TL21C', 'Neewer', { bri: 60, cct: 3200 }, { sig: 1, status: 'wait', error: 'Reconnecting…', bat: 18 }),
     new DemoLight('demo-back', 'Backdrop', 'TL90C', 'Neewer', { mode: 'hsi', bri: 70, hue: 215, sat: 85 }, { sig: 3, bat: 9 }),
-    new DemoLight('demo-prac', 'Desk lamp', 'TL90C', 'Neewer', { bri: 30, cct: 2700 }, { sig: 1, status: 'off', retrying: true, bat: 31 }),
+    new DemoLight('demo-prac', 'Desk lamp', 'TL90C', 'Neewer', { bri: 30, cct: 2700 }, { sig: 1, status: 'off', retrying: true, tries: 3, bat: 31 }),
   ].concat(Array.from({ length: 6 }, (_, k) => new DemoLight(`demo-x${k}`, ['NEEWER-TL97C Left rim light on the long boom arm', 'Smallrig 60C Mesh Device (studio B, back wall)', 'NEEWER-CB60B', 'Smallrig 60C Mesh Device', 'NEEWER-TL21C', 'NEEWER-RGB660 PRO II'][k], ['TL97C', 'RC 60C', 'CB60B', 'RC 60C', 'TL21C', 'RGB660'][k], k % 2 ? 'SmallRig' : 'Neewer', { bri: 20 + k * 12, cct: 3200 + k * 500 }, { sig: 1 + (k % 3), bat: [82, null, 47, 100, 22, null][k] })))
     // ?demo=N shows N lights (1 to 11), for testing one, two, and more than fit.
     .slice(0, Math.max(1, Math.min(11, +new URLSearchParams(location.search).get('demo') || 5)))
