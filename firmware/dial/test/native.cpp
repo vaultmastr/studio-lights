@@ -106,52 +106,77 @@ int main() {
     r.hub.lock = true; r.sync(); ok("locked: press does nothing", !r.c.press(r.now));
   }
   { Rig r; r.hub.l["a"] = {true, 50, false}; r.sync(); r.click(5, 200); ok("nothing ticked: nothing sent", r.sends == 0 && !r.c.press(r.now)); }
-  { // Match all, done by the hub with the code it really uses; the dial knows nothing about it
-    struct ML { std::string id; bool dial = true, forgotten = false, conn = true, dirty = false, tell = false; struct { bool on = true; int bri = 0; } st; int glide = -1, glideBy = 2, gset = -1; float share = 1; bool gon = true; bool reached() const { return conn; } };
-    ML a, b, c, d; a.id = "a"; a.st.bri = 80; b.id = "b"; b.st.bri = 40; c.id = "c"; c.st.bri = 100; c.st.on = false; d.id = "d"; d.st.bri = 66; d.dial = false;
-    std::vector<ML *> v{&a, &b, &c, &d}; Core k; uint32_t now = 1000; int jump = 0; dialproto::Seen seen; bool match = true, sync = false; int step = 10, floor = 0;
-    auto hear = [&] { JsonDocument j; j["t"] = "lights"; j["dial"]["step"] = step; JsonArray x = j["lights"].to<JsonArray>(); for (auto *l : v) { JsonObject o = x.add<JsonObject>(); o["id"] = l->id; if (l->dial) o["dial"] = true; o["state"]["on"] = l->st.on; o["state"]["bri"] = l->st.bri; } k.hear(j.as<JsonObjectConst>(), now); };
-    auto take = [&](const std::string &s) { JsonDocument j; deserializeJson(j, s); JsonObjectConst m = j.as<JsonObjectConst>(); if (!seen.fresh(m["s"] | 0u, m["n"] | 0u)) return; if (dialproto::dialTo(v, m, 8, match, floor)) sync = true; };
-    auto tell = [&] { sync = false; for (int full = 0; full < 2; full++) { JsonDocument j; j["t"] = "lights"; j["dial"]["step"] = step; JsonArray x = j["lights"].to<JsonArray>(); if (full) dialproto::groupTo(v, x); k.hear(j.as<JsonObjectConst>(), now); } };
-    auto run = [&](int ms) { for (int i = 0; i < ms; i += 2) { now += 2; if (sync && now % 10 == 0) tell(); int was = b.st.bri; if (k.tick(now) != Core::NOTHING) take(k.levels()); if (now % 20 == 0) dialproto::glideAll(v); if (abs(b.st.bri - was) > jump) jump = abs(b.st.bri - was); if (now % 120 == 0) hear(); } };
-    hear(); dialproto::levelTo(v, dialproto::matchLevel(v, (ML *)nullptr), 2, true); run(300);
-    ok("match on: fades, not there yet at 0.3 s", b.st.bri > 60 && b.st.bri < 80 && jump <= 2); run(2500);
-    ok("then all ticked are at the brightest one that's on", a.st.bri == 80 && b.st.bri == 80 && c.st.bri == 80);
-    ok("the light that's off stays off, the unticked one stays put", !c.st.on && !c.dirty && d.st.bri == 66);
-    k.turn(-1, now); run(300); ok("one 10% click: all at 70", a.st.bri == 70 && b.st.bri == 70 && c.st.bri == 70); run(2000);
-    d.dial = true; dialproto::goTo(&d, dialproto::matchLevel(v, &d), 2); hear(); run(1500); ok("a light ticked later joins them", d.st.bri == 70);
-    jump = 0; b.st.bri = 20; hear(); k.turn(1, now); run(300); ok("a turn brings a stray one back, fading", a.st.bri == 80 && b.st.bri == 80 && jump <= 8);
-    for (int i = 0; i < 12; i++) { k.turn(-1, now); run(60); } run(300); ok("down to 0 together", a.st.bri == 0 && b.st.bri == 0 && d.st.bri == 0);
-    for (int i = 0; i < 12; i++) { k.turn(1, now); run(60); } run(2500); ok("up to 100 together", a.st.bri == 100 && b.st.bri == 100 && d.st.bri == 100);
-    // The page's slider, and Match all off: the dial and the slider take turns
-    match = false; run(2000); a.st.bri = 80; b.st.bri = 40; d.dial = false; hear();
-    dialproto::levelTo(v, 40, 6, match); run(500); ok("slider to 40: 80/40 becomes 40/20", a.st.bri == 40 && b.st.bri == 20);
-    run(2000); k.turn(1, now); run(400); ok("then one 10% click up: 50/25", a.st.bri == 50 && b.st.bri == 25);
-    for (int i = 50; i >= 0; i--) { dialproto::levelTo(v, i, 6, match); run(20); } run(400); ok("slider down to 0: both 0", a.st.bri == 0 && b.st.bri == 0);
-    run(2000); for (int i = 0; i < 6; i++) { k.turn(1, now); run(200); } run(400); printf("     knob back up from 0: %d/%d\n", a.st.bri, b.st.bri); ok("knob up from 0 keeps the balance: 60/30", a.st.bri == 60 && b.st.bri == 30);
-    run(2000); b.st.bri = 60; hear(); dialproto::levelTo(v, 30, 6, match); run(400); ok("one changed by hand on the Lights page is the new balance", a.st.bri == 30 && b.st.bri == 30);
-    // Another group: the hub tells the dial "no lights", then the new list
-    run(2000); a.dial = b.dial = false; d.dial = true; d.st.bri = 20; for (auto *l : v) { l->gset = -1; l->share = 1; }
-    { JsonDocument j; j["t"] = "lights"; j["dial"]["step"] = 10; j["lights"].to<JsonArray>(); k.hear(j.as<JsonObjectConst>(), now); } hear(); run(300);
-    ok("switching group changes no light", d.st.bri == 20 && a.st.bri == 30); k.turn(1, now); run(400);
-    ok("the dial starts from the new group's level: 20 to 30", d.st.bri == 30 && a.st.bri == 30 && b.st.bri == 30);
-    // Never turn down to 0: the dial stops at one click, and comes back up from there without a dead click
-    a.dial = b.dial = true; d.dial = false; run(2000);
-    for (int st : {1, 5, 20}) for (int gap : {30, 90, 300}) {
-      step = floor = st; match = false; a.st.bri = 80; b.st.bri = 40; for (auto *l : v) { l->gset = l->glide = -1; } tell(); run(1700);
-      int least = 100; for (int i = 0; i < 90; i++) { k.turn(-1, now); run(gap); least = std::min({least, a.st.bri, b.st.bri}); }
-      run(300); int lo = a.st.bri, lob = b.st.bri; k.turn(1, now); run(300); int up1 = a.st.bri; k.turn(1, now); run(300); int up2 = a.st.bri;
-      for (int i = 0; a.st.bri < 80 && i < 90; i++) { k.turn(1, now); run(100); } run(300); int ba = a.st.bri, bb = b.st.bri;
-      for (int i = 0; i < 40; i++) { k.turn(1, now); run(60); } run(300);
-      printf("     %d%% clicks, one per %d ms: lowest %d/%d, up %d, %d, back to %d/%d, top %d\n", st, gap, lo, lob, up1, up2, ba, bb, a.st.bri);
-      ok("stops at one click, never 0, same steps up, balance back, 100 reachable", lo == st && lob >= 1 && least >= 1 && up1 == 2 * st && up2 == 3 * st && ba == 80 && bb == 40 && a.st.bri == 100);
+  { // the hub's side: the group's lights with the code the hub really uses, and the dial as it is
+    struct ML { std::string id; bool dial = true, forgotten = false, conn = true, dirty = false, powerDirty = false, tell = false, lit = false, gon = true; uint32_t toldAt = 0; struct { bool on = true; int bri = 0; } st; int glide = -1, glideBy = 2, gset = -1; float share = 1; bool reached() const { return conn; } };
+    struct World {
+      ML a, b, c, d; std::vector<ML *> v{&a, &b, &c, &d}; Core k; uint32_t now = 1000; dialproto::Seen seen; dialproto::DialSide side;
+      bool match = true, rev = false; int step = 10, floor = 0, jump = 0, least = 100; std::vector<int> path;
+      World() { a.id = "a"; b.id = "b"; c.id = "c"; d.id = "d"; }
+      void hear(const std::string &s) { JsonDocument j; deserializeJson(j, s); k.hear(j.as<JsonObjectConst>(), now); }
+      void take(const std::string &s) { JsonDocument j; deserializeJson(j, s); JsonObjectConst m = j.as<JsonObjectConst>(); if (!seen.fresh(m["s"] | 0u, m["n"] | 0u)) return; side.turned(v, m, 8, match, floor, rev, step > 1); side.pressed(v, m); }
+      void run(int ms) {
+        for (int i = 0; i < ms; i += 2) {
+          now += 2; int was = a.st.bri;
+          if (k.tick(now) != Core::NOTHING) take(k.levels());
+          if (now % 20 == 0) { side.run(v, 8, match); dialproto::glideAll(v); }
+          std::string none, all; if (side.next(v, false, step, rev, now, none, all)) { if (none.size()) hear(none); hear(all); }
+          if (a.st.bri != was) { path.push_back(a.st.bri); jump = std::max(jump, abs(a.st.bri - was)); }
+          least = std::min({least, a.st.bri, b.st.bri});
+        }
+      }
+      void click(int n, int ms) { k.turn(n, now); run(ms); }
+      void press() { if (k.press(now)) take(k.switches()); run(200); }
+      void set(int x, int y) { side.stop(); a.st.bri = x; b.st.bri = y; a.glide = b.glide = -1; run(1800); path.clear(); jump = 0; least = 100; }
+      void slider(int x) { side.stop(); dialproto::levelTo(v, x, 8, match); }
+    };
+    { World w; w.a.st.bri = 80; w.b.st.bri = 40; w.c.st.bri = 100; w.c.st.on = false; w.d.st.bri = 66; w.d.dial = false; w.side.linked(w.now); w.run(1000);
+      ok("linking changes no light", w.a.st.bri == 80 && w.b.st.bri == 40 && w.d.st.bri == 66);
+      dialproto::levelTo(w.v, dialproto::matchLevel(w.v, (ML *)nullptr), 2, true); w.run(300); ok("match on: fades, not there yet at 0.3 s", w.b.st.bri > 60 && w.b.st.bri < 80); w.run(2500);
+      ok("then all are at the brightest one that's on", w.a.st.bri == 80 && w.b.st.bri == 80 && w.c.st.bri == 80);
+      ok("the light that's off stays off, the one outside the group stays put", !w.c.st.on && !w.c.dirty && w.d.st.bri == 66);
+      w.click(-1, 400); ok("one 10% click: all at 70", w.a.st.bri == 70 && w.b.st.bri == 70 && w.c.st.bri == 70); w.run(2000);
+      w.b.st.bri = 20; w.click(1, 400); ok("a turn brings a stray one back", w.a.st.bri == 80 && w.b.st.bri == 80);
+      for (int i = 0; i < 12; i++) w.click(-1, 60); w.run(1200); ok("down to 0 together", w.a.st.bri == 0 && w.b.st.bri == 0);
+      for (int i = 0; i < 12; i++) w.click(1, 60); w.run(1200); ok("up to 100 together", w.a.st.bri == 100 && w.b.st.bri == 100);
+      w.a.conn = w.b.conn = false; w.c.st.on = false; ok("nothing connected: a light coming on keeps its own level", dialproto::matchLevel(w.v, &w.a, true) == -1); }
+    { World w; w.match = false; w.c.dial = w.d.dial = false; w.d.st.bri = 20; w.side.linked(w.now); w.run(500); w.set(80, 40);
+      w.slider(40); w.run(500); ok("slider to 40: 80/40 becomes 40/20", w.a.st.bri == 40 && w.b.st.bri == 20);
+      w.click(1, 400); ok("then a click straight after: 50/25", w.a.st.bri == 50 && w.b.st.bri == 25);
+      for (int i = 50; i >= 0; i--) { w.slider(i); w.run(20); } w.run(300); ok("slider down to 0: both 0", !w.a.st.bri && !w.b.st.bri);
+      for (int i = 0; i < 6; i++) w.click(1, 300); ok("knob up from 0 keeps the balance: 60/30", w.a.st.bri == 60 && w.b.st.bri == 30);
+      w.set(60, 60); w.slider(30); w.run(400); ok("one changed by hand is the new balance", w.a.st.bri == 30 && w.b.st.bri == 30);
+      w.set(80, 40); w.slider(0); w.run(400); w.a.st.on = false; w.run(200); w.click(1, 1000); ok("at 0, the brightest switched off: the other one follows the knob", w.b.st.bri == 10); w.a.st.on = true;
+      w.set(30, 30); w.side.stop(); w.a.dial = w.b.dial = false; w.d.dial = true; for (auto *l : w.v) { l->gset = -1; l->share = 1; } w.run(100);
+      ok("switching group changes no light", w.d.st.bri == 20 && w.a.st.bri == 30); w.click(1, 400); ok("the dial starts from the new group's level: 20 to 30", w.d.st.bri == 30 && w.a.st.bri == 30); }
+    for (bool rev : {false, true}) for (int st : {1, 5, 20}) for (int gap : {30, 90, 500}) {
+      World w; w.match = false; w.rev = rev; w.c.dial = w.d.dial = false; w.step = w.floor = st; w.side.linked(w.now); w.run(500); w.set(80, 40); int up = rev ? -1 : 1;
+      for (int i = 0; i < 90; i++) w.click(-up, gap); w.run(700);
+      int lo = w.a.st.bri, lob = w.b.st.bri; w.click(up, 500); int up1 = w.a.st.bri; w.click(up, 500); int up2 = w.a.st.bri;
+      for (int i = 0; w.a.st.bri < 80 && i < 90; i++) w.click(up, 500); int ba = w.a.st.bri, bb = w.b.st.bri; for (int i = 0; i < 60; i++) w.click(up, 60); w.run(700);
+      bool y = lo == st && lob >= 1 && w.least >= 1 && up1 == 2 * st && up2 == 3 * st && ba == 80 && bb == 40 && w.a.st.bri == 100;
+      if (!y) printf("     lowest %d/%d (%d), up %d, %d, back to %d/%d, top %d\n", lo, lob, w.least, up1, up2, ba, bb, w.a.st.bri);
+      char t[160]; snprintf(t, sizeof t, "%d%% clicks every %d ms%s: stops at one click, same steps up, balance back, 100 reachable", st, gap, rev ? ", reversed" : ""); ok(t, y);
     }
-    match = true; k.turn(-9, now); run(500); for (int i = 0; i < 9; i++) { k.turn(-1, now); run(100); } ok("Match all: both stop at 20", a.st.bri == 20 && b.st.bri == 20);
-    dialproto::levelTo(v, 3, 8, true); hear(); run(2000); hear(); k.turn(-1, now); run(400); ok("already lower (slider at 3%): turning down doesn't lift it", a.st.bri == 3); k.turn(1, now); run(400); ok("and up goes up", a.st.bri == 23);
-    floor = 0; for (int i = 0; i < 3; i++) { k.turn(-1, now); run(300); } ok("switched off: goes to 0", a.st.bri == 0); floor = 20; k.turn(1, now); run(400); ok("switched on at 0: up is 20", a.st.bri == 20);
-    match = false; step = 10; floor = 0;
-    a.dial = b.dial = d.dial = true; a.st.bri = b.st.bri = d.st.bri = 50;
-    a.conn = b.conn = d.conn = false; ok("nothing connected: a light coming on keeps its own level", dialproto::matchLevel(v, &a, true) == -1);
+    { World w; w.c.dial = w.d.dial = false; w.step = w.floor = 20; w.side.linked(w.now); w.run(500); w.set(3, 3);
+      w.click(-1, 500); ok("already lower (3%): turning down doesn't lift it", w.a.st.bri == 3); w.click(1, 600); ok("and up goes up", w.a.st.bri == 23);
+      w.floor = 0; for (int i = 0; i < 3; i++) w.click(-1, 500); ok("switched off: goes to 0", w.a.st.bri == 0); w.floor = 20; w.click(1, 600); ok("switched on at 0: up is 20", w.a.st.bri == 20); }
+    for (int st : {5, 20}) { // smooth clicks
+      World w; w.c.dial = w.d.dial = false; w.step = st; w.side.linked(w.now); w.run(500); w.set(40, 40);
+      uint32_t t0 = w.now; w.k.turn(1, w.now); while (w.path.empty() && w.now - t0 < 500) w.run(2); int first = w.now - t0; while (w.a.st.bri != 40 + st && w.now - t0 < 2000) w.run(2);
+      printf("     a %d%% click: first step after %d ms, done after %d ms, biggest step %d%%\n", st, first, (int)(w.now - t0), w.jump);
+      ok("it runs through every 1%, starting at once", first <= 6 && w.jump == 1 && (int)w.path.size() == st && w.now - t0 <= st * 20u + 60);
+    }
+    { World w; w.c.dial = w.d.dial = false; w.step = 20; w.side.linked(w.now); w.run(500); w.set(20, 20);
+      w.click(1, 100); int at = w.a.st.bri; w.k.turn(-1, w.now); w.run(80); ok("turning back half way turns around at once", at > 22 && at < 30 && w.a.st.bri < at); w.run(500); ok("and ends where it began", w.a.st.bri == 20);
+      w.set(0, 0); uint32_t t0 = w.now; for (int i = 0; i < 5; i++) w.click(1, 20); while (w.a.st.bri < 100 && w.now - t0 < 5000) w.run(2);
+      printf("     hard spin 0 to 100: %d ms, biggest step %d%%\n", (int)(w.now - t0), w.jump); ok("a hard spin keeps up", w.now - t0 < 1300 && w.jump <= 5);
+      w.click(-1, 100); w.slider(50); w.run(600); ok("the slider takes over from a running click", w.a.st.bri == 50); w.click(1, 600); ok("and the knob carries on from there", w.a.st.bri == 70); }
+    { World w; w.c.dial = false; w.d.dial = true; w.match = false; w.d.st.on = false; w.side.linked(w.now); w.run(500); w.set(50, 25);
+      w.press(); ok("press: the group goes off", !w.a.st.on && !w.b.st.on); w.press(); ok("press again: back to what was on", w.a.st.on && w.b.st.on && !w.d.st.on && w.a.st.bri == 50 && w.b.st.bri == 25);
+      w.run(2000); w.a.st.on = w.b.st.on = false; w.run(2000); w.press(); ok("all off from the app: press switches them all on", w.a.st.on && w.b.st.on && w.d.st.on);
+      w.run(2000); w.rev = true; w.run(200); w.click(1, 400); ok("reversed mid-shoot: clockwise now dims, no jump", w.a.st.bri == 40 && w.b.st.bri == 20); w.press(); ok("press works reversed", !w.a.st.on); }
+    { World w; w.c.dial = w.d.dial = false; w.side.linked(w.now); w.run(500); w.set(50, 50); // the link drops during a turn
+      w.k.turn(2, w.now); for (int i = 0; i < 60; i++) { w.now += 2; w.k.tick(w.now); } w.side.linked(w.now); w.k.relinked(w.now); w.run(1500); ok("a turn made while the link was down still arrives", w.a.st.bri == 70); }
   }
   printf(bad ? "%d FAILED\n" : "all good\n", bad);
   return bad;

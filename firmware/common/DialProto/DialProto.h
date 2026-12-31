@@ -11,6 +11,8 @@
 #pragma once
 #include <ArduinoJson.h>
 #include <stdint.h>
+#include <string.h>
+#include <string>
 
 namespace dialproto {
 static const uint16_t PORT = 4810;
@@ -47,7 +49,7 @@ template <class F> void eachSwitch(JsonObjectConst m, F f) {
 // Match all: they share one brightness. Otherwise each keeps its share of the level. The hub does
 // this, whatever the dial sends, so a change here needs no new software on the dial.
 // L is a pointer to the hub's Light: dial, forgotten, st.on, st.bri, glide, glideBy, share, gset, gon,
-// dirty, tell, reached().
+// lit, dirty, powerDirty, tell, toldAt, reached().
 static const uint32_t GLIDE_MS = 20;
 
 // The brightness to match to: the brightest ticked light that's on and connected, else that's on, else
@@ -79,7 +81,13 @@ template <class V> void balance(const V &lights) {
   bool same = true, on = false; int top = 0;
   for (auto *l : lights) if (l->dial && !l->forgotten) { on |= l->st.on; if (aimOf(l) != l->gset || l->st.on != l->gon) same = false; }
   for (auto *l : lights) if (l->dial && !l->forgotten && (l->st.on || !on) && aimOf(l) > top) top = aimOf(l);
-  if (same || !top) return;
+  if (same) return;
+  if (!top) {  // all at 0: the balance from before, counted from the lights that are on now
+    float hi = 0;
+    for (auto *l : lights) if (l->dial && !l->forgotten && (l->st.on || !on) && l->share > hi) hi = l->share;
+    if (hi > 0) for (auto *l : lights) if (l->dial && !l->forgotten) l->share /= hi;
+    return;
+  }
   for (auto *l : lights) if (l->dial && !l->forgotten) l->share = (float)aimOf(l) / top;
 }
 // Move the whole group to a level.
@@ -100,28 +108,84 @@ template <class V> int topOf(const V &lights) {
   for (auto *l : lights) if (l->dial && !l->forgotten) { int v = aimOf(l); any = v > any ? v : any; if (l->st.on && v > on) on = v; }
   return on >= 0 ? on : any;
 }
-// The dial moved: m holds a level for each light, but only the group's level is taken from it. Each
-// light's share comes from the hub, which keeps it exact where the dial's rounds off at low levels.
-// `floor`: turning down stops there instead of at 0 (0: no limit). A group already lower stays put.
-// True: it was stopped, so the dial has to be told where its lights are now (see hear() in the dial).
-template <class V> bool dialTo(const V &lights, JsonObjectConst m, int by, bool match, int floor) {
-  int on = -1, any = -1;
-  eachLevel(m, [&](const char *id, int v) {
-    for (auto *l : lights) if (l->dial && !l->forgotten && l->id == id) { any = v > any ? v : any; if (l->st.on && v > on) on = v; }
-  });
-  if (any < 0) return false;
-  int level = on >= 0 ? on : any, now = topOf(lights), low = floor < now ? floor : now;
-  bool stopped = level < low;
-  levelTo(lights, stopped ? low : level, by, match);
-  return stopped;
-}
-// For the dial's `lights` message: the group's lights as they are, or are about to be. Sent after an
-// empty list, it makes the dial start afresh from here.
-template <class V> void groupTo(const V &lights, JsonArray a) {
-  for (auto *l : lights) if (l->dial && !l->forgotten) {
-    JsonObject o = a.add<JsonObject>(); o["id"] = l->id; o["dial"] = true; o["state"]["on"] = l->st.on; o["state"]["bri"] = aimOf(l);
+// The hub's side of the dial. The dial is shown one light, "group", standing for the whole group:
+// it turns that light's level and switches it, and the hub works out each real light from there. So
+// what the knob does (direction, lowest step, balance) is decided here, not in the dial's software.
+// Reversed, the dial is shown 100 minus the level: turning it up then turns the lights down, with
+// every step and both ends as they should be.
+class DialSide {
+  int thinks = -1, told = -1;    // the level the dial has now (-1: not known), and the last one it was told
+  bool toldOn = true, toldLock = false, toldAny = false, offByDial = false; int toldStep = 0;
+  uint32_t at = 0, wait = 0;
+  int goal = -1, cur = 0;        // on the way to this level (-1: there), and how far it is
+  template <class V> static bool lit(const V &lights) {
+    bool any = false, near = false, nearOn = false;
+    for (auto *l : lights) if (l->dial && !l->forgotten) { any |= l->st.on; if (l->reached()) { near = true; nearOn |= l->st.on; } }
+    return near ? nearOn : any;
   }
-}
+public:
+  void linked(uint32_t now) { thinks = -1; at = now; wait = 400; }  // first its last turn from before the link dropped, if any
+  void stop() { goal = -1; }  // something else moved the lights
+  // Clicks bigger than 1% (`smooth`) run through every 1% on the way, one each GLIDE_MS. When the knob
+  // gets more than 20% ahead (a hard spin) the steps grow, so the lights are never far behind it.
+  // Call every GLIDE_MS.
+  template <class V> void run(const V &lights, int by, bool match) {
+    if (goal < 0) return;
+    if (topOf(lights) != cur) { goal = -1; return; }
+    int d = goal - cur, n = ((d < 0 ? -d : d) + 19) / 20;
+    cur += d < 0 ? -n : n;
+    levelTo(lights, cur, by, match);
+    if (cur == goal) goal = -1;
+  }
+  // `floor`: turning down stops there instead of at 0 (0: no limit). A group already lower stays put.
+  template <class V> void turned(const V &lights, JsonObjectConst m, int by, bool match, int floor, bool rev, bool smooth) {
+    eachLevel(m, [&](const char *id, int v) {
+      if (strcmp(id, "group")) return;
+      thinks = v;
+      int level = rev ? 100 - v : v, now = goal >= 0 ? goal : topOf(lights), low = floor < now ? floor : now;
+      if (level < low) level = low;
+      if (!smooth) { goal = -1; levelTo(lights, level, by, match); return; }
+      bool going = goal >= 0;
+      if (!going) { balance(lights); cur = topOf(lights); }
+      goal = level;
+      if (goal == cur) { goal = -1; levelTo(lights, level, by, match); }
+      else if (!going) run(lights, by, match);  // the first step is at once
+    });
+  }
+  // Off, and back on to what the dial switched off.
+  template <class V> void pressed(const V &lights, JsonObjectConst m) {
+    eachSwitch(m, [&](const char *id, bool on) {
+      if (strcmp(id, "group")) return;
+      toldOn = on;
+      bool some = false;
+      for (auto *l : lights) if (l->dial && !l->forgotten) { if (!on) l->lit = l->st.on; some |= l->lit; }
+      for (auto *l : lights) {
+        if (!l->dial || l->forgotten) continue;
+        bool y = on && (!offByDial || !some || l->lit);
+        if (l->st.on != y) { l->st.on = y; l->dirty = l->powerDirty = l->tell = true; l->toldAt = 0; }
+      }
+      offByDial = !on;
+    });
+  }
+  // True: send the dial `none` (if there is one), then `all`. While it has a light, the dial keeps its
+  // own level; with none for a moment, it takes the next one as it is.
+  template <class V> bool next(const V &lights, bool lock, int step, bool rev, uint32_t now, std::string &none, std::string &all) {
+    if (now - at < 20 || (wait && now - at < wait)) return false;
+    bool any = false; for (auto *l : lights) any |= l->dial && !l->forgotten;
+    int level = goal >= 0 ? goal : topOf(lights), v = rev ? 100 - level : level; bool on = lit(lights), fresh = any && v != thinks;
+    if (on) offByDial = false;
+    if (!wait && !fresh && any == toldAny && on == toldOn && lock == toldLock && step == toldStep && (v == told || now - at < 100)) return false;
+    fresh |= wait != 0;
+    at = now; wait = 0; told = v; toldOn = on; toldLock = lock; toldStep = step; toldAny = any; thinks = v;
+    JsonDocument d; d["t"] = "lights"; d["dial"]["lock"] = lock; d["dial"]["step"] = step;
+    JsonArray a = d["lights"].to<JsonArray>();
+    none.clear(); all.clear();
+    if (fresh) serializeJson(d, none);
+    if (any) { JsonObject o = a.add<JsonObject>(); o["id"] = "group"; o["dial"] = true; o["state"]["on"] = on; o["state"]["bri"] = v; }
+    serializeJson(d, all);
+    return true;
+  }
+};
 // Call every GLIDE_MS.
 template <class V> void glideAll(const V &lights) {
   for (auto *l : lights) {
