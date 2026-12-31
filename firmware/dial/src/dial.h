@@ -59,6 +59,7 @@ public:
 
   std::vector<Light> lights;  // only the lights ticked for the dial
   bool lock = false;          // press does nothing
+  int stepSize = 1;           // % per click, chosen in the app
   uint32_t session = 1;       // different every start (never 0)
 
   // A message from the hub.
@@ -66,6 +67,7 @@ public:
     const char *t = m["t"] | "";
     if (!strcmp(t, "lights") && m["lights"].is<JsonArrayConst>()) {
       lock = m["dial"]["lock"] | false;
+      stepSize = m["dial"]["step"] | 1; stepSize = stepSize < 1 ? 1 : stepSize > 20 ? 20 : stepSize;
       std::vector<Light> next;
       for (JsonObjectConst o : m["lights"].as<JsonArrayConst>()) {
         if (!(o["dial"] | false)) continue;
@@ -82,14 +84,16 @@ public:
     } else if (!strcmp(t, "state")) state(m["id"] | "", m["state"], now);
   }
 
-  // The knob moved d clicks. One click is 1%; clicks in quick succession count for more, so a flick
-  // crosses the range and a slow turn stays exact.
+  // The knob moved d clicks of stepSize % each. At 1% clicks in quick succession count for more, so a
+  // flick crosses the range and a slow turn stays exact; bigger sizes are always exactly that size.
+  // The ends are always reached: the last click before 0 or 100 is as short as it needs to be.
   void turn(int d, uint32_t now) {
     if (!d || lights.empty()) return;
     if (!busy(now) && moved()) rebase();
     uint32_t gap = now - lastTurn;
     int step = !turned || gap >= 45 || (d > 0) != (lastDir > 0) ? 1 : gap >= 25 ? 2 : 3;
     int n = d < 0 ? -d : d; if (n > 1 && step == 1 && gap < 45) step = 2;
+    if (stepSize > 1) step = stepSize;
     target += d * step; target = target < 0 ? 0 : target > 100 ? 100 : target;
     lastTurn = now; lastDir = d; turned = active = true;
   }

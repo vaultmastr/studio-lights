@@ -8,7 +8,7 @@
 //   app -> hub  {"t":"set","id":"<id>","on":true,"mode":"cct"|"hsi","bri":0-100,"cct":K,"gm":-50..50,"hue":0-360,"sat":0-100}
 //               {"t":"scan"}   {"t":"forget","id":"<id>"}   {"t":"config","id":"<id>","name":"..","cfg":{..}}
 //               {"t":"wifi","ssid":"..","pass":".."}   {"t":"update"}
-//               {"t":"config","id":"<id>","dial":bool}: ticked for the dial   {"t":"dialcfg","lock":bool}: knob press does nothing
+//               {"t":"config","id":"<id>","dial":bool}: ticked for the dial   {"t":"dialcfg","lock":bool,"step":1-20}: knob press does nothing, % per click
 //   dial -> hub {"t":"dial"} once linked, then {"t":"dim",..} (see common/DialProto)
 //   hub -> app  {"t":"hello","name":"..","kind":"hub","version":"..","wifi":"..","ip":"..","online":bool}
 //               {"t":"lights","lights":[{id,name,kind,connected,error,progress,mac,caps:{rgb,gm,cctMin,cctMax},cfg:{..},state:{..}}]}
@@ -111,6 +111,7 @@ struct MeshLock { MeshLock() { xSemaphoreTakeRecursive(meshMtx, portMAX_DELAY); 
 static uint32_t lastUserCmd = 0;
 // The dial box (firmware/dial): linked over the WebSocket, levels over UDP (see DialProto.h).
 static bool dialLock = false;  // pressing the knob does nothing
+static int dialStep = 1;       // % per click of the knob
 static std::vector<uint32_t> dialCids;
 static AsyncUDP dialUdp;
 static dialproto::Seen dialSeen;
@@ -232,7 +233,7 @@ static bool isAway(const Light *l) {
 static String lightsJson() {
   JsonDocument doc;
   doc["t"] = "lights";
-  doc["dial"]["on"] = studionet::dialLinks > 0; doc["dial"]["lock"] = dialLock;
+  doc["dial"]["on"] = studionet::dialLinks > 0; doc["dial"]["lock"] = dialLock; doc["dial"]["step"] = dialStep;
   JsonArray arr = doc["lights"].to<JsonArray>();
   Lock lk;
   for (auto *l : lights) {
@@ -481,7 +482,11 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
   // Copy everything from the old main hub (see extTakeover), started from a laptop on the same Wi-Fi.
   if (t == "takeover" && !isExt) { prefs.putString("role", "ext"); prefs.putBool("takeover", true); hlog("Takeover: linking to the old hub. Restarting\n"); takeoverAt = millis() + 800; return; }
   if (t == "wifiscan") { requestScan(); return; }
-  if (t == "dialcfg") { if (m["lock"].is<bool>()) { dialLock = m["lock"]; prefs.putBool("diallock", dialLock); listDirty = true; } return; }
+  if (t == "dialcfg") {
+    if (m["lock"].is<bool>()) { dialLock = m["lock"]; prefs.putBool("diallock", dialLock); }
+    if (m["step"].is<int>()) { dialStep = clampi(m["step"], 1, 20); prefs.putInt("dialstep", dialStep); }
+    listDirty = true; return;
+  }
   if (t == "ping") { client->text("{\"t\":\"pong\",\"n\":" + String((uint32_t)(m["n"] | 0)) + "}"); return; }
   if (t == "scenes" && m["scenes"].is<JsonArray>()) {
     String out; serializeJson(m["scenes"], out);
@@ -1452,7 +1457,7 @@ void setup() {
   loadLights();
   ws.onEvent(onWsEvent);
   studionet::server.on("/log", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", logText()); });
-  dialLock = prefs.getBool("diallock", false);
+  dialLock = prefs.getBool("diallock", false); dialStep = clampi(prefs.getInt("dialstep", 1), 1, 20);
   studionet::start();
   if (!isExt && dialUdp.listen(dialproto::PORT)) dialUdp.onPacket([](AsyncUDPPacket &p) {
     JsonDocument m;
