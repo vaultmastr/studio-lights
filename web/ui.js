@@ -98,6 +98,7 @@ const I = {
   up: svg('<path d="M4 14l7-7 7 7"/>'), down: svg('<path d="M4 8l7 7 7-7"/>'),
   group: svg('<circle cx="8.5" cy="8.5" r="5.3"/><circle cx="13.5" cy="13.5" r="5.3"/>'),
   left: svg('<path d="M14 4l-7 7 7 7"/>'), right: svg('<path d="M8 4l7 7-7 7"/>'),
+  dial: svg('<circle cx="11" cy="11" r="7.8"/><path d="M11 7v4"/>', 26),
   list: svg('<path d="M3 5h16M3 11h16M3 17h16"/>'),
   plug: svg('<path d="M8 3v4M14 3v4M5.5 7h11v3a5.5 5.5 0 0 1-11 0zM11 15.5V19"/>', 16),
   lock: svg('<rect x="5" y="10" width="12" height="8" rx="2"/><path d="M8 10V7.5a3 3 0 0 1 6 0V10"/>', 18),
@@ -308,16 +309,26 @@ function netRow(n, saved, hb) {
   const here = n === hb.wifi, info = svc.netInfo(n);
   return `<button class="net${here || S.pick === n ? ' on' : ''}" data-act="${saved ? 'netJoinSaved' : 'netPick'}" data-arg="${esc(n)}"><span>${esc(n)}</span>${here ? '<b style="font-size:13px;color:var(--ok)">Hub is here</b>' : hb.joining === n ? '<i class="spin"></i>' : ''}${info.lock ? I.lock : ''}${sigBars(rssiBars(info.rssi) || 1, 18)}</button>`;
 }
-// The dial box. Which lights it controls is the Group page's choice.
-function dialPanel() {
+// The dimmer's own page, opened from the Hub page. Which lights it controls is the Group page's choice.
+const dimState = (d) => `<b style="font-size:14px;color:var(${d.on ? '--ok' : '--text-muted'})">${d.on ? 'Connected' : 'Not connected'}</b>`;
+function dimmerRow() {
   const d = svc.dial;
   if (!d) return '';
   const g = svc.groups.group, n = GL().length;
-  return `<section class="panel glass fit" style="flex:none"><div class="ph"><h2 class="lbl">Dimmer</h2><b style="font-size:14px;color:var(${d.on ? '--ok' : '--text-muted'})">${d.on ? 'Connected' : 'Not connected'}</b></div>`
-    + `<div class="row" style="flex:none;min-height:var(--size-touch-min);align-items:center;justify-content:space-between;gap:var(--space-12)"><span class="tx" style="flex:1"><b style="font-size:16px;line-height:20px;white-space:normal;overflow-wrap:anywhere">${g && n ? `Controls ${esc(g.name)}` : 'No lights chosen'}</b><span class="sub">${g && n ? `${n} light${n === 1 ? '' : 's'}` : 'Choose them on the Group page'}</span></span><button class="sec ed" data-act="nav" data-arg="group">${g && n ? 'Change' : 'Choose'}</button></div>`
-    + `<h2 class="lbl">Each click changes brightness by</h2><div class="grid" style="flex:none;grid-template-columns:repeat(5,1fr);gap:var(--space-6)">${[1, 2, 5, 10, 20].map((v) => { const on = (d.step || 1) === v; return `<button class="ctl preb${on ? ' on' : ''}" data-act="dialStep" data-arg="${v}" aria-pressed="${on}">${v}%</button>`; }).join('')}</div>`
-    + `<div class="row" style="flex:none;min-height:var(--size-touch-min);align-items:center;justify-content:space-between;gap:var(--space-12)"><span class="tx"><b style="font-size:16px;line-height:20px">Never turn down to 0</b><span class="sub">${d.floor ? `Stops at ${d.step || 1}%, lights stay on` : 'Goes to 0%, lights go out'}</span></span>${tog('dialFloor', '', !!d.floor, 'Turning the dimmer down stops at its lowest step instead of 0')}</div>`
-    + `<div class="row" style="flex:none;min-height:var(--size-touch-min);align-items:center;justify-content:space-between;gap:var(--space-12)"><span style="font-size:16px;font-weight:600">Press switches lights on and off</span>${tog('dialPress', '', !d.lock, 'Pressing the dial switches its lights on and off')}</div></section>`;
+  return `<button class="choice" style="flex:none" data-act="nav" data-arg="dimmer"><span class="ic">${I.dial}</span><span class="tx" style="flex:1"><b style="white-space:normal">Dimmer settings</b><span class="sub" style="font-size:14px;overflow-wrap:anywhere">${g && n ? `Controls ${esc(g.name)}` : 'No lights chosen'}</span></span>${dimState(d)}${I.chev}</button>`;
+}
+function vDimmer() {
+  const d = svc.dial, g = svc.groups.group, n = GL().length;
+  const h = `<header class="hdr"><button class="ib glass" data-act="nav" data-arg="hub" aria-label="Back to Hub">${I.back}</button><div class="tt"><h1 style="font-size:24px">Dimmer</h1><span class="sub">${!d ? 'Waiting for the hub' : d.on ? 'Connected' : 'Not connected'}</span></div></header>` + banners();
+  if (!d) return h;
+  const row = (t, sub, c) => `<div class="row" style="flex:none;min-height:var(--size-touch-min);align-items:center;justify-content:space-between;gap:var(--space-12)"><span class="tx" style="flex:1"><b style="font-size:16px;line-height:20px;white-space:normal;overflow-wrap:anywhere">${t}</b><span class="sub">${sub}</span></span>${c}</div>`;
+  const pick = (act, arg, on, t, st = '') => `<button class="ctl preb${on ? ' on' : ''}"${st} data-act="${act}" data-arg="${arg}" aria-pressed="${on}">${t}</button>`;
+  return h + '<div class="scroll bleed page">'
+    + `<section class="panel glass" style="flex:none">${row(g && n ? `Controls ${esc(g.name)}` : 'No lights chosen', g && n ? `${n} light${n === 1 ? '' : 's'}` : 'Choose them on the Group page', `<button class="sec ed" data-act="nav" data-arg="group">${g && n ? 'Change' : 'Choose'}</button>`)}</section>`
+    + `<section class="panel glass" style="flex:none"><h2 class="lbl">Turning clockwise</h2><div class="grid" style="flex:none;grid-template-columns:1fr 1fr;gap:var(--space-6)">${pick('dialRev', '0', !d.rev, 'Brighter')}${pick('dialRev', '1', d.rev, 'Dimmer')}</div></section>`
+    + `<section class="panel glass" style="flex:none"><h2 class="lbl">Each click changes brightness by</h2><div class="grid" style="flex:none;grid-template-columns:repeat(5,1fr);gap:var(--space-6)">${[1, 2, 5, 10, 20].map((v) => pick('dialStep', v, (d.step || 1) === v, v + '%')).join('')}</div>`
+    + row('Never turn down to 0', d.floor ? `Stops at ${d.step || 1}%, lights stay on` : 'Goes to 0%, lights go out', tog('dialFloor', '', !!d.floor, 'Turning the dimmer down stops at its lowest step instead of 0')) + '</section>'
+    + `<section class="panel glass" style="flex:none">${row('Press to switch', d.lock ? 'Pressing the knob does nothing' : 'Pressing the knob turns the lights off and on', tog('dialPress', '', !d.lock, 'Pressing the dimmer switches its lights on and off'))}</section></div>`;
 }
 function vHub(noSeg) {
   const hb = svc.hub();
@@ -332,7 +343,7 @@ function vHub(noSeg) {
     + `<section class="panel glass" style="flex:none;padding:var(--space-6) var(--space-16);gap:0"><div class="kv" style="flex:0 0 var(--size-swatch)"><span>Network</span><b style="color:var(${hb.ok ? '--ok' : '--bad'})">${hb.ok ? esc(hb.wifi || 'Only its own StudioLights') : 'Not reachable'}</b></div><div class="kv" style="flex:0 0 var(--size-swatch)"><span>Address</span><b class="num">${esc(hb.wifi ? 'studiolights.local · ' + hb.ip : hb.ip || '192.168.4.1')}</b></div><div class="kv" style="flex:0 0 var(--size-swatch)"><span>Signal</span><b>${hb.wifi ? sigBars(rssiBars(hb.rssi) || 1, 16) : '–'}</b></div>${(hb.exts || []).map((x, k) => `<div class="kv" style="flex:0 0 var(--size-swatch)"><span>Range extender${hb.exts.length > 1 ? ' ' + (k + 1) : ''}</span><b style="color:var(--ok)">Linked · ${x.lights} light${x.lights === 1 ? '' : 's'}</b></div>`).join('')}</section>`
     + `<div class="row" style="flex:none"><button class="sec" style="flex:1;font-size:16px" data-act="look"${hb.ok ? '' : ' disabled'}>${hb.look === 'busy' ? 'Looking…' : esc(hb.look || 'Look for lights')}</button>`
     + `<button class="sec upd" style="font-size:16px" data-act="update"${hb.ok || typeof hb.upd === 'number' ? '' : ' disabled'}><i id="updbar" style="width:${typeof hb.upd === 'number' ? hb.upd : 0}%"></i><span id="updtx">${hb.upd === 'done' ? 'Hub is up to date' : hb.upd === 'restarting' ? 'Restarting…' : typeof hb.upd === 'number' ? 'Updating ' + hb.upd + '%' : 'Update hub'}</span></button></div>`
-    + dialPanel()
+    + dimmerRow()
     + `<section class="panel glass" style="flex:1 0 auto;gap:var(--space-8)"><h2 class="lbl">Wi‑Fi networks · saved</h2><div class="col" style="flex:none;gap:var(--space-8)">${hb.nets.map((n) => netRow(n, true, hb)).join('')}${hb.nets.length ? '' : '<p class="sub">None yet. Find your Wi‑Fi below.</p>'}`;
   if (hb.joinFailed) h += `<p style="font-size:15px;font-weight:700;color:var(--bad)">Couldn’t join ${esc(hb.joinFailed)}. Check the password and try again.</p>`;
   if (others) {
@@ -383,7 +394,7 @@ function vFx() {
   return h;
 }
 function tabs(cls) {
-  const p = ['group', 'fx', 'hub', 'display'].includes(S.page) ? S.page : 'lights';
+  const p = ['group', 'fx', 'hub', 'display'].includes(S.page) ? S.page : S.page === 'dimmer' ? 'hub' : 'lights';
   return `<nav class="seg glass ${cls}" aria-label="Sections">${[['lights', 'Lights', I.lights], ['group', 'Group', I.group], ['fx', 'FX', I.fx], ['hub', 'Hub', I.wifi], ['display', 'Display', I.scenes]].map((t) => `<button class="${p === t[0] ? 'on' : ''}" data-act="nav" data-arg="${t[0]}">${t[2]}${t[1]}</button>`).join('')}</nav>`;
 }
 
@@ -465,11 +476,11 @@ function render() {
   if (isLap) {
     h = `<header class="hdr"><div class="tt"><h1>${svc.servedByHub ? 'Studio Lights' : `<img class="logo" src="logo-on-${S.theme === 'light' || S.theme === 'day' ? 'light' : 'dark'}.svg" alt="Studio Lights">`}</h1><span class="sub">${subLine()}${svc.live ? ' · ' + esc(svc.live) + ' is live' : ''}</span></div>${ctrlSeg()}${tabs('')}<button class="tb glass" data-act="addOpen" style="display:flex;align-items:center;gap:var(--space-8)">${I.plus}Add light</button></header><div class="split">`;
     if (S.page === 'fx' || onGroup()) h += `<div class="col">${onGroup() ? vGroup() : vFx()}</div><div class="col">${vList(null)}</div>`;
-    else if (S.page === 'hub' || S.page === 'display') h += `<div class="col">${vHub(true)}</div><div class="col">${vDisplay()}</div>`;
+    else if (S.page === 'hub' || S.page === 'display' || S.page === 'dimmer') h += `<div class="col">${S.page === 'dimmer' ? vDimmer() : vHub(true)}</div><div class="col">${vDisplay()}</div>`;
     else h += `<div class="col">${vList(inMaster() ? null : S.sel)}</div><div class="col">${LS.length ? (inMaster() ? vMaster(false) : S.page === 'lightset' ? vLightSet() : vLight(false)) : ''}</div>`;
     h += '</div>';
   } else {
-    const v = S.page === 'master' ? vMaster(true) : S.page === 'light' ? vLight(true) : S.page === 'lightset' ? vLightSet() : S.page === 'hub' ? vHub() : S.page === 'display' ? vDisplay() : S.page === 'fx' ? vFx() : onGroup() ? vGroup() : vLights();
+    const v = S.page === 'master' ? vMaster(true) : S.page === 'light' ? vLight(true) : S.page === 'lightset' ? vLightSet() : S.page === 'hub' ? vHub() : S.page === 'dimmer' ? vDimmer() : S.page === 'display' ? vDisplay() : S.page === 'fx' ? vFx() : onGroup() ? vGroup() : vLights();
     h = `<div class="col">${v}</div>${['lights', 'group', 'fx', 'hub', 'display'].includes(S.page) ? tabs('tabs four') : ''}`;
   }
   // Update the screen in place: only the bits that changed are touched, so scrolling, focus and the
@@ -484,7 +495,7 @@ function render() {
 /* ---------- actions ---------- */
 const val = (id) => document.getElementById(id)?.value.trim() || '';
 const A = {
-  nav(p) { S.page = p; S.confirm = false; S.nameSaved = false; S.naming = false; S.edit = null; S.passEdit = false; S.gedit = null; S.gdel = false; S.gpick = false; if (p === 'light' || p === 'lightset') history.pushState({ p }, ''); },
+  nav(p) { S.page = p; S.confirm = false; S.nameSaved = false; S.naming = false; S.edit = null; S.passEdit = false; S.gedit = null; S.gdel = false; S.gpick = false; if (p === 'light' || p === 'lightset' || p === 'dimmer') history.pushState({ p }, ''); },
   ctrl(m) { svc.setCtrl(m); },
   helpAct() { svc.switchHelp?.run(); },
   bannerAct(i) { svc.banners()[+i]?.run(); },
@@ -514,6 +525,7 @@ const A = {
   gMatch() { svc.setGroupMatch(!svc.groups.group?.match); },
   gToggle() { svc.groupOnOff(); },
   dialStep(v) { svc.setDialStep(+v); },
+  dialRev(v) { svc.setDialRev(v === '1'); },
   dialFloor() { svc.setDialFloor(!svc.dial?.floor); },
   dialPress() { svc.setDialLock(!svc.dial?.lock); },
   fxCol(v) { svc.fx.set('useColour', v === '1'); },
@@ -590,7 +602,7 @@ app.addEventListener('keydown', (e) => {
   e.preventDefault(); const k = F[f.dataset.f]; k.set(Math.max(k.min, Math.min(k.max, k.get() + d * k.step))); sync();
 });
 // The phone's back gesture leaves a light's screen instead of the app.
-window.addEventListener('popstate', () => { if (S.page === 'lightset') S.page = 'light'; else if (S.page === 'light' || S.page === 'master') S.page = 'lights'; render(); });
+window.addEventListener('popstate', () => { if (S.page === 'lightset') S.page = 'light'; else if (S.page === 'dimmer') S.page = 'hub'; else if (S.page === 'light' || S.page === 'master') S.page = 'lights'; render(); });
 
 /* ---------- fader dragging: drag or tap anywhere on the track ---------- */
 let drag = null, pending = false;
