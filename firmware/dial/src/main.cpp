@@ -140,8 +140,8 @@ static void serialCommands() {
     else if (line.startsWith("pass ") || line == "pass") { pass = line.length() > 5 ? line.substring(5) : ""; prefs.putString("pass", pass); Serial.println("Password saved. Restarting"); delay(200); ESP.restart(); }
     else if (line == "status") {
       Lock lk;
-      Serial.printf("Dial %s: Wi-Fi %s (signal %d), hub %s, %u ticked light(s), level %.0f%%, press %s\n", FW_VERSION, WiFi.status() == WL_CONNECTED ? "on" : "off", WiFi.RSSI(),
-                    linked ? "linked" : "not linked", (unsigned)core.lights.size(), core.at(), core.lock ? "locked" : "on");
+      Serial.printf("Dial %s: Wi-Fi %s (signal %d), hub %s, %u ticked light(s), level %.0f%%, %d%% per click, press %s\n", FW_VERSION, WiFi.status() == WL_CONNECTED ? "on" : "off", WiFi.RSSI(),
+                    linked ? "linked" : "not linked", (unsigned)core.lights.size(), core.at(), core.stepSize, core.lock ? "locked" : "on");
       for (auto &l : core.lights) Serial.printf("  %s %s %d%%\n", l.id.c_str(), l.on ? "on" : "off", l.seen);
     }
     line = "";

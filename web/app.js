@@ -1028,10 +1028,14 @@ const svc = {
   setRole(id, role) { const l = get(id); if (l) setMeta(l, { role }); },
   setTag(id, tag) { const l = get(id); if (l) setMeta(l, { tag }); },
   // the dial box: which lights its knob changes, and whether pressing it switches them
-  get dial() { return demo ? { on: true, lock: !!demoHub.dialLock } : (ctrl === 'hub' && theHub()?.dial) || null; },
+  get dial() { return demo ? { on: true, lock: !!demoHub.dialLock, step: demoHub.dialStep || 1 } : (ctrl === 'hub' && theHub()?.dial) || null; },
   setDial(id, on) {
     const l = get(id); if (!l) return;
     l.dial = !!on; if (l instanceof HubLight) l.hub.send({ t: 'config', id: l.remoteId, dial: l.dial }); changed();
+  },
+  setDialStep(step) { // % per click of the knob
+    if (demo) demoHub.dialStep = step; else { const h = theHub(); if (!h?.dial) return; h.dial.step = step; h.send({ t: 'dialcfg', step }); }
+    changed();
   },
   setDialLock(lock) {
     if (demo) demoHub.dialLock = lock; else { const h = theHub(); if (!h?.dial) return; h.dial.lock = lock; h.send({ t: 'dialcfg', lock }); }

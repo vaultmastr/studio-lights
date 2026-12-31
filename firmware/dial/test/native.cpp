@@ -10,7 +10,7 @@ static void ok(const char *what, bool y) { printf("%s %s\n", y ? "ok  " : "FAIL"
 
 struct Hub {  // the same rules as handleDim() in the hub
   struct L { bool on = true; int bri = 0; bool dial = false; };
-  std::map<std::string, L> l; bool lock = false; dialproto::Seen seen; int done = 0;
+  std::map<std::string, L> l; bool lock = false; int step = 1; dialproto::Seen seen; int done = 0;
   void take(const std::string &s) {
     JsonDocument d; deserializeJson(d, s); JsonObjectConst m = d.as<JsonObjectConst>();
     if (!seen.fresh(m["s"] | 0u, m["n"] | 0u)) return;
@@ -19,7 +19,7 @@ struct Hub {  // the same rules as handleDim() in the hub
     dialproto::eachSwitch(m, [&](const char *id, bool on) { auto i = l.find(id); if (i != l.end() && i->second.dial) i->second.on = on; });
   }
   JsonDocument list() {
-    JsonDocument d; d["t"] = "lights"; d["dial"]["lock"] = lock;
+    JsonDocument d; d["t"] = "lights"; d["dial"]["lock"] = lock; d["dial"]["step"] = step;
     JsonArray a = d["lights"].to<JsonArray>();
     for (auto &k : l) { JsonObject o = a.add<JsonObject>(); o["id"] = k.first; if (k.second.dial) o["dial"] = true; o["state"]["on"] = k.second.on; o["state"]["bri"] = k.second.bri; }
     return d;
@@ -71,6 +71,17 @@ int main() {
     r.click(-1, 200); ok("a light ticked mid-shoot follows", r.hub.l["c"].bri == 65);
     r.hub.l["a"].dial = false; r.sync(); r.click(-1, 200); r.click(-1, 200);
     ok("an unticked one stays put", r.hub.l["a"].bri == 69 && r.hub.l["b"].bri == 67);
+  }
+  { // bigger clicks, chosen in the app
+    Rig r; r.hub.l["a"] = {true, 73, true}; r.hub.l["b"] = {true, 36, true}; r.hub.step = 20; r.sync();
+    r.click(1, 10); r.click(1, 200); ok("20% clicks: 73 up two, however quick, is exactly 100", r.hub.l["a"].bri == 100 && r.hub.l["b"].bri == 49);
+    r.click(-1, 200); ok("one back is 80", r.hub.l["a"].bri == 80);
+    for (int i = 0; i < 4; i++) r.click(-1, 10);
+    r.run(400); ok("four quick ones more is exactly 0", r.hub.l["a"].bri == 0 && r.hub.l["b"].bri == 0);
+    r.hub.step = 5; r.sync(); r.click(1, 200); ok("changed to 5% mid-shoot: next click is 5", r.hub.l["a"].bri == 5);
+    Rig g; g.hub.l["a"] = {true, 20, true}; g.hub.step = 20; g.sync(); int worst = 0, prev = 20; g.c.turn(1, g.now);
+    for (int i = 0; i < 60; i++) { g.run(4); int d = g.hub.l["a"].bri - prev; prev = g.hub.l["a"].bri; if (d > worst) worst = d; }
+    printf("     a 20%% click glides in steps of up to %d%%\n", worst); ok("a big click glides", prev == 40 && worst <= 8);
   }
   { // a hard spin: glides, and never floods
     Rig r; r.hub.l["a"] = {true, 100, true}; r.sync();

@@ -274,6 +274,7 @@ function dialPanel() {
   const n = LS.filter((l) => l.dial).length;
   return `<section class="panel glass fit" style="flex:none"><div class="ph"><h2 class="lbl">Dial · ${n} of ${LS.length} lights</h2><b style="font-size:14px;color:var(${d.on ? '--ok' : '--text-muted'})">${d.on ? 'Connected' : 'Not connected'}</b></div>`
     + (LS.length ? `<div class="fxl">${LS.map((l) => `<button class="fxlc${l.dial ? ' on' : ''}" data-act="dialLight" data-arg="${esc(l.id)}" aria-pressed="${l.dial}"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${esc(l.name)}</button>`).join('')}</div>` : '<p class="sub">No lights yet.</p>')
+    + `<h2 class="lbl">Each click changes brightness by</h2><div class="grid" style="flex:none;grid-template-columns:repeat(5,1fr);gap:var(--space-6)">${[1, 2, 5, 10, 20].map((v) => { const on = (d.step || 1) === v; return `<button class="ctl preb${on ? ' on' : ''}" data-act="dialStep" data-arg="${v}" aria-pressed="${on}">${v}%</button>`; }).join('')}</div>`
     + `<div class="row" style="flex:none;min-height:var(--size-touch-min);align-items:center;justify-content:space-between;gap:var(--space-12)"><span style="font-size:16px;font-weight:600">Press switches lights on and off</span>${tog('dialPress', '', !d.lock, 'Pressing the dial switches its lights on and off')}</div></section>`;
 }
 function vHub(noSeg) {
@@ -459,6 +460,7 @@ const A = {
   fxPick(id) { svc.fx.pick(id); },
   fxLight(k) { svc.fx.toggleLight(k); },
   dialLight(id) { const l = get(id); if (l) svc.setDial(id, !l.dial); },
+  dialStep(v) { svc.setDialStep(+v); },
   dialPress() { svc.setDialLock(!svc.dial?.lock); },
   fxCol(v) { svc.fx.set('useColour', v === '1'); },
   fxStart() { svc.fx.start(); }, fxStop() { svc.fx.stop(); },
