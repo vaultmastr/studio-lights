@@ -86,6 +86,9 @@ jobs:
           manifest "" "s3/" > $out/manifest.json
           manifest "../" "" > $out/s3/manifest.json
           cat $out/manifest.json; ls -la $out $out/s3
+      - name: Build dial firmware
+        continue-on-error: true   # nor may a dial problem
+        run: pip install -q platformio esptool && firmware/dial/build.sh ${GITHUB_SHA::7} "$PWD/web/firmware/dial"
       - uses: actions/configure-pages@v5
         with:
           enablement: true

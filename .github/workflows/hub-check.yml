@@ -1,4 +1,4 @@
-# Compiles the hub firmware on branches other than main (main builds and publishes in pages.yml).
+# Compiles the hub and dial firmware on branches other than main (main builds and publishes in pages.yml).
 name: Hub firmware check
 on:
   push:
@@ -15,10 +15,17 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.platformio
-          key: pio-${{ hashFiles('firmware/hub/platformio.ini') }}
+          key: pio-${{ hashFiles('firmware/hub/platformio.ini', 'firmware/dial/platformio.ini') }}
+          restore-keys: pio-
       - name: Mesh crypto vs Bluetooth spec samples
         run: g++ -std=c++17 -Wno-deprecated-declarations -Ifirmware/hub/src firmware/hub/test/native.cpp -lcrypto -o /tmp/t && /tmp/t
       - name: Build hub firmware
         run: |
           pip install -q platformio
           cd firmware/hub && PLATFORMIO_BUILD_FLAGS='-DFW_VERSION=\"check\"' pio run -e hub -e hub_s3
+      - name: Build and test dial firmware
+        run: pip install -q esptool && firmware/dial/build.sh ${GITHUB_SHA::7} /tmp/dial
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-lights-dial
+          path: /tmp/dial

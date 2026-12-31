@@ -8,6 +8,8 @@
 //   app -> hub  {"t":"set","id":"<id>","on":true,"mode":"cct"|"hsi","bri":0-100,"cct":K,"gm":-50..50,"hue":0-360,"sat":0-100}
 //               {"t":"scan"}   {"t":"forget","id":"<id>"}   {"t":"config","id":"<id>","name":"..","cfg":{..}}
 //               {"t":"wifi","ssid":"..","pass":".."}   {"t":"update"}
+//               {"t":"config","id":"<id>","dial":bool}: ticked for the dial   {"t":"dialcfg","lock":bool}: knob press does nothing
+//   dial -> hub {"t":"dial"} once linked, then {"t":"dim",..} (see common/DialProto)
 //   hub -> app  {"t":"hello","name":"..","kind":"hub","version":"..","wifi":"..","ip":"..","online":bool}
 //               {"t":"lights","lights":[{id,name,kind,connected,error,progress,mac,caps:{rgb,gm,cctMin,cctMax},cfg:{..},state:{..}}]}
 //               {"t":"state","id":"<id>","state":{..}}   {"t":"error","msg":".."}   {"t":"update","msg":"..","done":bool}
@@ -15,6 +17,8 @@
 #include <NimBLEDevice.h>
 #include <ArduinoJson.h>
 #include <StudioNet.h>
+#include <DialProto.h>
+#include <AsyncUDP.h>
 #include <HTTPUpdate.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -66,6 +70,9 @@ struct Light {
   uint8_t addrType = BLE_ADDR_PUBLIC;
   String bleName, name;
   String role, tag;  // shown in the app: role badge ("KEY") and tag colour ("#5B8CFF")
+  bool dial = false;  // ticked for the dial box: its knob changes this light
+  bool tell = false; uint32_t toldAt = 0;  // the dial changed it: the phones (and extender) still have to hear
+  std::vector<Packet> out; uint32_t nextAt = 0, powerAt = 0;  // writer task only: packets still to send, and when
   NeewerCfg cfg;
   LightState st;
   NimBLEClient *client = nullptr;
@@ -102,6 +109,11 @@ static SemaphoreHandle_t meshMtx;
 struct MeshLock { MeshLock() { xSemaphoreTakeRecursive(meshMtx, portMAX_DELAY); } ~MeshLock() { xSemaphoreGiveRecursive(meshMtx); } };
 
 static uint32_t lastUserCmd = 0;
+// The dial box (firmware/dial): linked over the WebSocket, levels over UDP (see DialProto.h).
+static bool dialLock = false;  // pressing the knob does nothing
+static std::vector<uint32_t> dialCids;
+static AsyncUDP dialUdp;
+static dialproto::Seen dialSeen;
 static bool isExt = false;  // this board is a range extender for a main hub (studionet::extMode)
 static bool linked = false;  // extender: linked to the main hub
 // Takeover: a new board links to the old main hub like an extender, copies its Wi-Fi, lights, mesh
@@ -109,6 +121,7 @@ static bool linked = false;  // extender: linked to the main hub
 static bool takeover = false, toMesh = false, toLights = false, toScenes = false;
 static uint16_t toNext = 2; static uint32_t toSeq = 0, toLog = 0; static uint32_t takeoverAt = 0;
 static void extSend(const JsonDocument &d);
+static void markSave();
 static volatile bool listDirty = true, saveDirty = false, scanning = false, scanRequested = false, updateRequested = false;
 static uint32_t saveAt = 0, lastScan = 0;
 struct Found { std::string addr; uint8_t type; std::string name; bool neewer, srNew, srProxy; std::string svcData; bool passive = false; };
@@ -210,9 +223,16 @@ static void cfgFromJson(NeewerCfg &c, JsonVariantConst v) {
   if (v["model"].is<const char *>()) c.model = v["model"].as<String>();
 }
 
+// Not answering for a few tries: the app shows it as Off. It is still listened for, and comes back by
+// itself. A light with a real problem (pairing refused, no Bluetooth slot left) says that instead.
+static bool isAway(const Light *l) {
+  return l->tries >= 3 && l->progress < 0 && !l->unprovisioned &&
+         (!l->err.length() || l->err.startsWith("Not reachable") || l->err.startsWith("Reconnecting") || l->err.startsWith("Connecting"));
+}
 static String lightsJson() {
   JsonDocument doc;
   doc["t"] = "lights";
+  doc["dial"]["on"] = studionet::dialLinks > 0; doc["dial"]["lock"] = dialLock;
   JsonArray arr = doc["lights"].to<JsonArray>();
   Lock lk;
   for (auto *l : lights) {
@@ -225,10 +245,12 @@ static String lightsJson() {
     if (viaExt) o["via"] = l->via;
     if (l->role.length()) o["role"] = l->role;
     if (l->tag.length()) o["tag"] = l->tag;
+    if (l->dial) o["dial"] = true;
     if (l->ctl && l->rssi) o["rssi"] = l->rssi;
     else if (viaExt && l->viaRssi) o["rssi"] = l->viaRssi;
     if (l->bat >= 0) o["bat"] = l->bat;
     if (!viaExt && l->err.length()) o["error"] = l->err;
+    if (!l->ctl && !viaExt) o["away"] = isAway(l);
     if (!viaExt && l->progress >= 0) o["progress"] = l->progress;
     JsonObject caps = o["caps"].to<JsonObject>();
     if (sr) { caps["rgb"] = true; caps["gm"] = true; caps["cctMin"] = 2700; caps["cctMax"] = 6500; }
@@ -254,6 +276,7 @@ static void saveLights() {
       o["id"] = l->id; o["addr"] = l->addr; o["type"] = l->addrType; o["ble"] = l->bleName; o["name"] = l->name;
       if (l->role.length()) o["ro"] = l->role;
       if (l->tag.length()) o["tg"] = l->tag;
+      if (l->dial) o["dl"] = true;
       stateToJson(l->st, o["st"].to<JsonObject>());
       if (l->kind == Kind::SmallRig) {
         o["kind"] = "sr"; o["u"] = l->unicast; o["e"] = l->elems; o["el"] = l->elem;
@@ -295,7 +318,7 @@ static void loadLights() {
     Light *l = addLight(sr ? Kind::SmallRig : Kind::Neewer, o["addr"].as<String>(), o["type"] | 0, o["ble"].as<String>());
     if (o["id"].is<const char *>()) l->id = o["id"].as<String>();
     l->name = o["name"] | l->name.c_str();
-    l->role = o["ro"] | ""; l->tag = o["tg"] | "";
+    l->role = o["ro"] | ""; l->tag = o["tg"] | ""; l->dial = o["dl"] | false;
     stateFromJson(l->st, o["st"]);
     if (sr) {
       l->unicast = o["u"] | 0; l->elems = o["e"] | 1; l->elem = o["el"] | 0;
@@ -384,10 +407,34 @@ static String exportJson() {
   }
   String s; serializeJson(d, s); return s;
 }
+// The dial turned or was pressed. Arrives by UDP and again over the WebSocket: each change counts once.
+static void handleDim(JsonObjectConst m) {
+  if (isExt) return;
+  {
+    Lock lk;
+    if (!dialSeen.fresh(m["s"] | 0u, m["n"] | 0u)) return;
+    dialproto::eachLevel(m, [](const char *id, int v) {
+      Light *l = findLight(id);
+      if (l && l->dial && l->st.bri != v) { l->st.bri = v; l->dirty = l->tell = true; }
+    });
+    dialproto::eachSwitch(m, [](const char *id, bool on) {
+      Light *l = findLight(id);
+      if (l && l->dial && l->st.on != on) { l->st.on = on; l->dirty = l->powerDirty = l->tell = true; l->toldAt = 0; }
+    });
+  }
+  lastUserCmd = studionet::dialUsed = millis();
+  markSave();
+}
 static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len) {
   JsonDocument m;
   if (deserializeJson(m, data, len)) return;
   String t = m["t"] | "";
+  if (t == "dim") { handleDim(m.as<JsonObjectConst>()); return; }
+  if (t == "dial") {  // the dial box introducing itself
+    { Lock lk; dialCids.push_back(client->id()); studionet::dialLinks = dialCids.size(); listDirty = true; }
+    hlog("Dial linked (%s)\n", client->remoteIP().toString().c_str());
+    return;
+  }
   if (t == "ext") {  // a range extender introducing itself
     String name = m["name"] | "extender";
     {
@@ -434,6 +481,7 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
   // Copy everything from the old main hub (see extTakeover), started from a laptop on the same Wi-Fi.
   if (t == "takeover" && !isExt) { prefs.putString("role", "ext"); prefs.putBool("takeover", true); hlog("Takeover: linking to the old hub. Restarting\n"); takeoverAt = millis() + 800; return; }
   if (t == "wifiscan") { requestScan(); return; }
+  if (t == "dialcfg") { if (m["lock"].is<bool>()) { dialLock = m["lock"]; prefs.putBool("diallock", dialLock); listDirty = true; } return; }
   if (t == "ping") { client->text("{\"t\":\"pong\",\"n\":" + String((uint32_t)(m["n"] | 0)) + "}"); return; }
   if (t == "scenes" && m["scenes"].is<JsonArray>()) {
     String out; serializeJson(m["scenes"], out);
@@ -477,6 +525,7 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
       if (m["name"].is<const char *>()) l->name = m["name"].as<String>();
       if (m["role"].is<const char *>()) l->role = m["role"].as<String>().substring(0, 8);
       if (m["tag"].is<const char *>()) l->tag = m["tag"].as<String>().substring(0, 9);
+      if (m["dial"].is<bool>()) l->dial = m["dial"];
       if (!m["cfg"].is<JsonObject>() && !m["name"].is<const char *>()) { listDirty = true; markSave(); return; }  // looks only: no need to re-send to the light
       if (m["cfg"].is<JsonObject>() && l->kind == Kind::Neewer) cfgFromJson(l->cfg, m["cfg"]);
       l->dirty = true; l->powerDirty = true; listDirty = true;
@@ -496,6 +545,9 @@ static void onWsEvent(AsyncWebSocket *, AsyncWebSocketClient *client, AwsEventTy
   if (type == WS_EVT_CONNECT) { client->text(helloJson()); client->text(lightsJson()); client->text(scenesJson()); }
   if (type == WS_EVT_DISCONNECT) {
     Lock lk;
+    for (size_t i = 0; i < dialCids.size(); i++) if (dialCids[i] == client->id()) {
+      dialCids.erase(dialCids.begin() + i); studionet::dialLinks = dialCids.size(); listDirty = true; hlog("Dial dropped\n"); break;
+    }
     for (size_t i = 0; i < exts.size(); i++) if (exts[i].cid == client->id()) {
       hlog("Range extender %s dropped\n", exts[i].name.c_str());
       for (auto *l : lights) if (l->via == exts[i].name) l->via = "";
@@ -966,37 +1018,45 @@ static void connectSmallRigInner(Light *l) {
   l->err = ""; l->progress = -1; l->dirty = true; l->powerDirty = true; l->live = true;
 }
 
-static void writeState(Light *l) {
+// Always lead with power-on: a light put in standby from its own button ignores colour packets. While
+// a level is being swept, once a second is enough; sending it every time halves how often a light can move.
+static const uint32_t POWER_EVERY_MS = 1000;
+// One step for one light: at most one packet, and never within WRITE_GAP_MS of the light's last one.
+// The gap is per light, so the others aren't kept waiting. Returns true if it sent something.
+static bool writeState(Light *l) {
+  uint32_t now = millis();
+  if ((int32_t)(now - l->nextAt) < 0) return false;
   if (l->kind == Kind::SmallRig) {
     LightState s; bool power;
-    { Lock lk; if (!l->ctl || !l->dirty) return; s = l->st; power = l->powerDirty; l->dirty = false; l->powerDirty = false; }
+    { Lock lk; if (!l->ctl || !l->dirty) return false; s = l->st; power = l->powerDirty || !s.on || now - l->powerAt > POWER_EVERY_MS; l->dirty = false; l->powerDirty = false; }
     const Bytes &pre = mesh::PREFIXES[l->prefix > 0 ? 1 : 0];
-    bool ok = srSendAccess(l, l->elem, mesh::cat({pre, mesh::lqPower(s.on)}), false);  // also wakes a light put in standby by hand
+    bool ok = true;
+    if (power) { ok = srSendAccess(l, l->elem, mesh::cat({pre, mesh::lqPower(s.on)}), false); l->powerAt = now; }
     if (ok && s.on) ok = srSendAccess(l, l->elem, mesh::cat({pre, s.hsi ? mesh::lqHsi(s.hue, s.sat, s.bri) : mesh::lqCct(s.cct, s.bri, (int)lround(s.gm / 5.0))}), false);
-    if (!ok) { Lock lk; l->dirty = true; }
-    (void)power;
-    return;
+    if (!ok) { Lock lk; l->dirty = true; l->powerDirty = true; }
+    l->nextAt = millis() + WRITE_GAP_MS;
+    return true;
   }
-  std::vector<Packet> pkts;
   NimBLERemoteCharacteristic *ch;
   {
     Lock lk;
     ch = l->ctl;
-    if (!ch || !l->dirty) return;
-    // Always lead with power-on: a light put in standby from its own button ignores colour packets.
-    if (l->powerDirty || l->st.on) { auto p = neewerPower(l->cfg, l->st.on); pkts.insert(pkts.end(), p.begin(), p.end()); }
-    if (l->st.on) {
-      auto p = (l->st.hsi && l->cfg.rgb) ? neewerHsi(l->cfg, l->st.bri, l->st.hue, l->st.sat)
-                                         : neewerCct(l->cfg, l->st.bri, l->st.cct, l->st.gm);
-      pkts.insert(pkts.end(), p.begin(), p.end());
+    if (!ch) { l->out.clear(); return false; }
+    if (l->out.empty()) {
+      if (!l->dirty) return false;
+      if (l->powerDirty || (l->st.on && now - l->powerAt > POWER_EVERY_MS)) { l->out = neewerPower(l->cfg, l->st.on); l->powerAt = now; }
+      // Power first on its own; the newest colour and level are picked up when its turn comes.
+      if (l->out.empty() || !l->st.on) l->dirty = false;
+      if (l->out.empty() && l->st.on)
+        l->out = (l->st.hsi && l->cfg.rgb) ? neewerHsi(l->cfg, l->st.bri, l->st.hue, l->st.sat) : neewerCct(l->cfg, l->st.bri, l->st.cct, l->st.gm);
+      l->powerDirty = false;
     }
-    l->dirty = false; l->powerDirty = false;
+    if (l->out.empty()) return false;
   }
-  bool noRsp = ch->canWriteNoResponse();
-  for (auto &p : pkts) {
-    if (!ch->writeValue(p.data(), p.size(), !noRsp)) { Lock lk; l->err = "Write failed"; l->dirty = true; }
-    delay(WRITE_GAP_MS);
-  }
+  Packet p = l->out.front(); l->out.erase(l->out.begin());
+  if (!ch->writeValue(p.data(), p.size(), !ch->canWriteNoResponse())) { Lock lk; l->err = "Write failed"; l->dirty = true; l->powerDirty = true; l->out.clear(); }
+  l->nextAt = millis() + WRITE_GAP_MS;
+  return true;
 }
 
 // Identify: flash the light full / off three times, then put its own setting back.
@@ -1026,6 +1086,24 @@ static void blinkStep(Light *l) {
 }
 static void identify(Light *l) { Lock lk; l->blink = 6; l->blinkAt = millis(); }
 
+// Pass the dial's changes on: at once to a range extender that holds the light, and to the phones
+// about eight times a second, so their pictures follow without crowding the Wi-Fi.
+static void tellDialed() {
+  for (size_t i = 0;; i++) {
+    JsonDocument d;
+    {
+      Lock lk;
+      if (i >= lights.size()) return;
+      Light *l = lights[i];
+      bool ext = l->via.length() && !l->ctl;
+      if (!l->tell || (!ext && millis() - l->toldAt < 120)) continue;
+      l->tell = false; l->toldAt = millis();
+      d["t"] = "state"; d["id"] = l->id; stateToJson(l->st, d["state"].to<JsonObject>());
+    }
+    String s; serializeJson(d, s); ws.textAll(s);
+  }
+}
+
 // Writes run in their own task, so a slow connect or a scan in loop() never holds up a slider.
 static void writerTask(void *) {
   for (;;) {
@@ -1036,14 +1114,16 @@ static void writerTask(void *) {
         Lock lk;
         if (i >= lights.size()) break;
         l = lights[i];
-        if (l->forgotten || !l->live || !l->ctl || (!l->dirty && !l->blink)) continue;
+        if (!l->ctl) l->out.clear();
+        if (l->forgotten || !l->live || !l->ctl || (!l->dirty && !l->blink && l->out.empty())) continue;
         l->writing = true;
       }
       if (l->blink) blinkStep(l);  // a flash in progress: the light's own setting waits until it ends
-      else writeState(l);
+      else if (writeState(l)) vTaskDelay(pdMS_TO_TICKS(2));  // a breath between lights: Bluetooth's buffers are few
       l->writing = false;
       any = true;
     }
+    tellDialed();
     vTaskDelay(pdMS_TO_TICKS(any ? 1 : 4));
   }
 }
@@ -1206,7 +1286,7 @@ static void extSync(JsonArrayConst arr) {
         if (l->kind == Kind::Neewer) parseMac(l->addr, l->cfg.mac);
         if (l->client) { NimBLEDevice::deleteClient(l->client); l->client = nullptr; }
       }
-      l->name = o["name"] | l->name.c_str();
+      l->name = o["name"] | l->name.c_str(); l->dial = o["dial"] | false;
       if (!sr && o["cfg"].is<JsonObjectConst>()) {
         JsonDocument before; cfgToJson(l->cfg, before.to<JsonObject>());
         cfgFromJson(l->cfg, o["cfg"]);
@@ -1372,7 +1452,12 @@ void setup() {
   loadLights();
   ws.onEvent(onWsEvent);
   studionet::server.on("/log", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", logText()); });
+  dialLock = prefs.getBool("diallock", false);
   studionet::start();
+  if (!isExt && dialUdp.listen(dialproto::PORT)) dialUdp.onPacket([](AsyncUDPPacket &p) {
+    JsonDocument m;
+    if (p.length() < 1400 && !deserializeJson(m, (const char *)p.data(), p.length()) && String(m["t"] | "") == "dim") handleDim(m.as<JsonObjectConst>());
+  });
   if (isExt) extBegin();
   startScan();
   xTaskCreatePinnedToCore(writerTask, "writer", 6144, nullptr, 2, nullptr, 1);
@@ -1538,7 +1623,7 @@ void loop() {
   if (!isExt && !nets.empty() && (wasOn || WiFi.status() == WL_CONNECTED)) {
     if (WiFi.status() == WL_CONNECTED) { offSince = 0; wasOn = true; }
     else if (!offSince) offSince = millis() | 1;
-    else if (millis() - offSince > 180000) {
+    else if (millis() - offSince > 180000 && !(studionet::dialUsed && millis() - studionet::dialUsed < 600000)) {  // never in the middle of a take
       hlog("Off the Wi-Fi for 3 min (heap %u): restarting\n", ESP.getFreeHeap());
       prefs.putUInt("wifirst", prefs.getUInt("wifirst", 0) + 1);
       saveLights(); keepLastWords(); delay(300); ESP.restart();

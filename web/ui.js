@@ -86,9 +86,9 @@ const I = {
 
 /* ---------- pieces ---------- */
 const tog = (act, arg, on, label, big) => `<button class="tog${on ? ' on' : ''}${big ? ' big' : ''}" data-act="${act}" data-arg="${esc(arg)}" role="switch" aria-checked="${on}" aria-label="${esc(label)}"></button>`;
-const COLOR = { ok: '--ok', connecting: '--accent', reconnecting: '--warn', held: '--warn', pick: '--warn', range: '--bad', failed: '--bad', off: '--bad', offline: '--bad' };
+const COLOR = { ok: '--ok', connecting: '--accent', reconnecting: '--warn', held: '--warn', pick: '--warn', range: '--bad', away: '--text-muted', failed: '--bad', off: '--bad', offline: '--bad' };
 function stat(l) {
-  const k = l.st.k, ring = ['range', 'held', 'pick', 'failed', 'off', 'offline'].includes(k);
+  const k = l.st.k, ring = ['range', 'away', 'held', 'pick', 'failed', 'off', 'offline'].includes(k);
   return `<span class="st" style="color:var(${COLOR[k]})">${k === 'ok' ? '<i class="dot"></i>' : ring ? '<i class="dot" style="background:none;border:2px solid currentColor"></i>' : '<i class="spin"></i>'}${esc(l.st.label)}</span>`;
 }
 const fader = (key, cls, label, bg) => `<div class="fader ${cls}" data-f="${key}" data-p="${key}" tabindex="0" role="slider" aria-label="${label}"${bg ? ` data-bg="${bg}"` : ''}></div>`;
@@ -267,6 +267,15 @@ function netRow(n, saved, hb) {
   const here = n === hb.wifi, info = svc.netInfo(n);
   return `<button class="net${here || S.pick === n ? ' on' : ''}" data-act="${saved ? 'netJoinSaved' : 'netPick'}" data-arg="${esc(n)}"><span>${esc(n)}</span>${here ? '<b style="font-size:13px;color:var(--ok)">Hub is here</b>' : hb.joining === n ? '<i class="spin"></i>' : ''}${info.lock ? I.lock : ''}${sigBars(rssiBars(info.rssi) || 1, 18)}</button>`;
 }
+// The dial box: tick the lights its knob dims. Every other light is left alone.
+function dialPanel() {
+  const d = svc.dial;
+  if (!d) return '';
+  const n = LS.filter((l) => l.dial).length;
+  return `<section class="panel glass fit" style="flex:none"><div class="ph"><h2 class="lbl">Dial · ${n} of ${LS.length} lights</h2><b style="font-size:14px;color:var(${d.on ? '--ok' : '--text-muted'})">${d.on ? 'Connected' : 'Not connected'}</b></div>`
+    + (LS.length ? `<div class="fxl">${LS.map((l) => `<button class="fxlc${l.dial ? ' on' : ''}" data-act="dialLight" data-arg="${esc(l.id)}" aria-pressed="${l.dial}"><span class="role" style="background:${l.tag}">${esc(l.role)}</span>${esc(l.name)}</button>`).join('')}</div>` : '<p class="sub">No lights yet.</p>')
+    + `<div class="row" style="flex:none;min-height:var(--size-touch-min);align-items:center;justify-content:space-between;gap:var(--space-12)"><span style="font-size:16px;font-weight:600">Press switches lights on and off</span>${tog('dialPress', '', !d.lock, 'Pressing the dial switches its lights on and off')}</div></section>`;
+}
 function vHub(noSeg) {
   const hb = svc.hub();
   let h = `<header class="hdr"><div class="tt"><h1>Hub</h1><span class="sub">ESP32 Hub${hb.version && hb.version !== 'demo' ? ' · ' + esc(hb.version) : ''}</span></div>${noSeg ? '' : ctrlSeg()}</header>`;
@@ -280,7 +289,8 @@ function vHub(noSeg) {
     + `<section class="panel glass" style="flex:none;padding:var(--space-6) var(--space-16);gap:0"><div class="kv" style="flex:0 0 var(--size-swatch)"><span>Network</span><b style="color:var(${hb.ok ? '--ok' : '--bad'})">${hb.ok ? esc(hb.wifi || 'Only its own StudioLights') : 'Not reachable'}</b></div><div class="kv" style="flex:0 0 var(--size-swatch)"><span>Address</span><b class="num">${esc(hb.wifi ? 'studiolights.local · ' + hb.ip : hb.ip || '192.168.4.1')}</b></div><div class="kv" style="flex:0 0 var(--size-swatch)"><span>Signal</span><b>${hb.wifi ? sigBars(rssiBars(hb.rssi) || 1, 16) : '–'}</b></div>${(hb.exts || []).map((x, k) => `<div class="kv" style="flex:0 0 var(--size-swatch)"><span>Range extender${hb.exts.length > 1 ? ' ' + (k + 1) : ''}</span><b style="color:var(--ok)">Linked · ${x.lights} light${x.lights === 1 ? '' : 's'}</b></div>`).join('')}</section>`
     + `<div class="row" style="flex:none"><button class="sec" style="flex:1;font-size:16px" data-act="look"${hb.ok ? '' : ' disabled'}>${hb.look === 'busy' ? 'Looking…' : esc(hb.look || 'Look for lights')}</button>`
     + `<button class="sec upd" style="font-size:16px" data-act="update"${hb.ok || typeof hb.upd === 'number' ? '' : ' disabled'}><i id="updbar" style="width:${typeof hb.upd === 'number' ? hb.upd : 0}%"></i><span id="updtx">${hb.upd === 'done' ? 'Hub is up to date' : hb.upd === 'restarting' ? 'Restarting…' : typeof hb.upd === 'number' ? 'Updating ' + hb.upd + '%' : 'Update hub'}</span></button></div>`
-    + `<section class="panel glass" style="flex:1;gap:var(--space-8)"><h2 class="lbl">Wi‑Fi networks · saved</h2><div class="col" style="flex:none;gap:var(--space-8)">${hb.nets.map((n) => netRow(n, true, hb)).join('')}${hb.nets.length ? '' : '<p class="sub">None yet. Find your Wi‑Fi below.</p>'}`;
+    + dialPanel()
+    + `<section class="panel glass" style="flex:1 0 auto;gap:var(--space-8)"><h2 class="lbl">Wi‑Fi networks · saved</h2><div class="col" style="flex:none;gap:var(--space-8)">${hb.nets.map((n) => netRow(n, true, hb)).join('')}${hb.nets.length ? '' : '<p class="sub">None yet. Find your Wi‑Fi below.</p>'}`;
   if (hb.joinFailed) h += `<p style="font-size:15px;font-weight:700;color:var(--bad)">Couldn’t join ${esc(hb.joinFailed)}. Check the password and try again.</p>`;
   if (others) {
     h += `<h2 class="lbl" style="margin-top:var(--space-6)">Nearby</h2>${others.length ? '' : '<p class="sub">No other networks found.</p>'}`;
@@ -448,6 +458,8 @@ const A = {
   cpreset(h) { if (inMaster()) return setAll({ mode: 'colour', hue: +h, sat: 100 }); svc.set(S.sel, { mode: 'colour', hue: +h, sat: 100 }); },
   fxPick(id) { svc.fx.pick(id); },
   fxLight(k) { svc.fx.toggleLight(k); },
+  dialLight(id) { const l = get(id); if (l) svc.setDial(id, !l.dial); },
+  dialPress() { svc.setDialLock(!svc.dial?.lock); },
   fxCol(v) { svc.fx.set('useColour', v === '1'); },
   fxStart() { svc.fx.start(); }, fxStop() { svc.fx.stop(); },
   openMaster() { S.page = 'master'; if (!lap()) history.pushState({ p: 'master' }, ''); },
