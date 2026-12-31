@@ -94,25 +94,33 @@ template <class V> void levelTo(const V &lights, int level, int by, bool match) 
     goTo(l, v > 100 ? 100 : v, by); mark(l);
   }
 }
-template <class V, class F> void eachOurs(const V &lights, JsonObjectConst m, F f) {
-  eachLevel(m, [&](const char *id, int v) { for (auto *l : lights) if (l->dial && !l->forgotten && l->id == id) f(l, v); });
+// The group's level: the brightest light that's on, else the brightest.
+template <class V> int topOf(const V &lights) {
+  int on = -1, any = 0;
+  for (auto *l : lights) if (l->dial && !l->forgotten) { int v = aimOf(l); any = v > any ? v : any; if (l->st.on && v > on) on = v; }
+  return on >= 0 ? on : any;
 }
-// The dial moved: m holds a level for each light.
-template <class V> void dialTo(const V &lights, JsonObjectConst m, int by, bool match) {
-  int on = -1, any = -1, low = 101;
-  eachOurs(lights, m, [&](auto *l, int v) {
-    any = v > any ? v : any; low = v < low ? v : low;
-    if (l->st.on && v > on) on = v;
+// The dial moved: m holds a level for each light, but only the group's level is taken from it. Each
+// light's share comes from the hub, which keeps it exact where the dial's rounds off at low levels.
+// `floor`: turning down stops there instead of at 0 (0: no limit). A group already lower stays put.
+// True: it was stopped, so the dial has to be told where its lights are now (see hear() in the dial).
+template <class V> bool dialTo(const V &lights, JsonObjectConst m, int by, bool match, int floor) {
+  int on = -1, any = -1;
+  eachLevel(m, [&](const char *id, int v) {
+    for (auto *l : lights) if (l->dial && !l->forgotten && l->id == id) { any = v > any ? v : any; if (l->st.on && v > on) on = v; }
   });
-  if (any < 0) return;
-  if (match) return levelTo(lights, on >= 0 ? on : any, by, true);
-  balance(lights);
-  // After 0% the dial has forgotten the balance and sends one level for all. The hub hasn't.
-  if (low == any) return levelTo(lights, any, by, false);
-  eachOurs(lights, m, [&](auto *l, int v) {
-    l->glide = -1; if (l->st.bri != v) { l->st.bri = v; l->dirty = l->tell = true; }
-    mark(l);
-  });
+  if (any < 0) return false;
+  int level = on >= 0 ? on : any, now = topOf(lights), low = floor < now ? floor : now;
+  bool stopped = level < low;
+  levelTo(lights, stopped ? low : level, by, match);
+  return stopped;
+}
+// For the dial's `lights` message: the group's lights as they are, or are about to be. Sent after an
+// empty list, it makes the dial start afresh from here.
+template <class V> void groupTo(const V &lights, JsonArray a) {
+  for (auto *l : lights) if (l->dial && !l->forgotten) {
+    JsonObject o = a.add<JsonObject>(); o["id"] = l->id; o["dial"] = true; o["state"]["on"] = l->st.on; o["state"]["bri"] = aimOf(l);
+  }
 }
 // Call every GLIDE_MS.
 template <class V> void glideAll(const V &lights) {

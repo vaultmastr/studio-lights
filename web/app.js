@@ -1078,6 +1078,7 @@ const svc = {
   get groupLevel() { return levelOf(groupLights()); },
   setGroupLevel(v) {
     const ls = groupLights(), match = !!activeGroup()?.match; if (!ls.length) return;
+    if (this.dial?.floor && levelOf(ls)) v = Math.max(1, v);
     moveGroup(ls, v, match); if (onHub()) sendLevel(v);
   },
   addGroup() {
@@ -1110,9 +1111,13 @@ const svc = {
     const back = ls.filter((l) => wasLit[g.id]?.includes(keyOf(l))); for (const l of back.length ? back : ls) this.set(l.id, { on: true });
   },
   // the dial box: how far one click goes, and whether pressing it switches the group
-  get dial() { return demo ? { on: true, lock: !!demoHub.dialLock, step: demoHub.dialStep || 1 } : (ctrl === 'hub' && theHub()?.dial) || null; },
+  get dial() { return demo ? { on: true, lock: !!demoHub.dialLock, step: demoHub.dialStep || 1, floor: demoHub.dialFloor !== false } : (ctrl === 'hub' && theHub()?.dial) || null; },
   setDialStep(step) { // % per click of the knob
     if (demo) demoHub.dialStep = step; else { const h = theHub(); if (!h?.dial) return; h.dial.step = step; h.send({ t: 'dialcfg', step }); }
+    changed();
+  },
+  setDialFloor(floor) { // turning down stops at one click instead of 0
+    if (demo) demoHub.dialFloor = floor; else { const h = theHub(); if (!h?.dial) return; h.dial.floor = floor; h.send({ t: 'dialcfg', floor }); }
     changed();
   },
   setDialLock(lock) {
