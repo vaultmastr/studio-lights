@@ -41,4 +41,42 @@ template <class F> void eachLevel(JsonObjectConst m, F f) {
 template <class F> void eachSwitch(JsonObjectConst m, F f) {
   for (JsonPairConst kv : m["o"].as<JsonObjectConst>()) if (kv.value().is<bool>()) f(kv.key().c_str(), kv.value().as<bool>());
 }
+
+// ---------- Match all ----------
+// With it on, every ticked light has the same brightness. The hub does this, whatever the dial sends.
+// L is a pointer to the hub's Light: dial, forgotten, st.on, st.bri, glide, glideBy, dirty, tell, reached().
+static const uint32_t GLIDE_MS = 20;
+
+// The brightness to match to: the brightest ticked light that's on and connected, else that's on, else
+// any (but not `except`). -1: there is none. `liveOnly` stops at the first kind.
+template <class V, class L> int matchLevel(const V &lights, const L *except, bool liveOnly = false) {
+  int best[3] = {-1, -1, -1};
+  for (auto *l : lights) {
+    if (!l->dial || l->forgotten || l == except) continue;
+    int k = !l->st.on ? 2 : l->reached() ? 0 : 1;
+    if (l->st.bri > best[k]) best[k] = l->st.bri;
+  }
+  if (best[0] >= 0 || liveOnly) return best[0];
+  return best[1] >= 0 ? best[1] : best[2];
+}
+// Send a light to a level: at once when it's close, else a quick fade. Never switches it on.
+template <class L> void goTo(L *l, int level, int by) {
+  int d = level - l->st.bri; if (d < 0) d = -d;
+  if (d > by) { l->glide = level; l->glideBy = by; return; }
+  l->glide = -1;
+  if (d) { l->st.bri = level; l->tell = true; if (l->st.on) l->dirty = true; }
+}
+template <class V> void matchTo(const V &lights, int level, int by) {
+  if (level >= 0) for (auto *l : lights) if (l->dial && !l->forgotten) goTo(l, level, by);
+}
+// Call every GLIDE_MS.
+template <class V> void glideAll(const V &lights) {
+  for (auto *l : lights) {
+    if (l->glide < 0) continue;
+    int d = l->glide - l->st.bri;
+    if (d > l->glideBy) d = l->glideBy; else if (d < -l->glideBy) d = -l->glideBy;
+    if (d) { l->st.bri += d; l->tell = true; if (l->st.on) l->dirty = true; }
+    if (l->st.bri == l->glide) l->glide = -1;
+  }
+}
 }  // namespace dialproto

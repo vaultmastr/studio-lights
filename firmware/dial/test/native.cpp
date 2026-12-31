@@ -105,6 +105,24 @@ int main() {
     r.hub.lock = true; r.sync(); ok("locked: press does nothing", !r.c.press(r.now));
   }
   { Rig r; r.hub.l["a"] = {true, 50, false}; r.sync(); r.click(5, 200); ok("nothing ticked: nothing sent", r.sends == 0 && !r.c.press(r.now)); }
+  { // Match all, done by the hub with the code it really uses; the dial knows nothing about it
+    struct ML { std::string id; bool dial = true, forgotten = false, conn = true, dirty = false, tell = false; struct { bool on = true; int bri = 0; } st; int glide = -1, glideBy = 2; bool reached() const { return conn; } };
+    ML a, b, c, d; a.id = "a"; a.st.bri = 80; b.id = "b"; b.st.bri = 40; c.id = "c"; c.st.bri = 100; c.st.on = false; d.id = "d"; d.st.bri = 66; d.dial = false;
+    std::vector<ML *> v{&a, &b, &c, &d}; Core k; uint32_t now = 1000; int jump = 0; dialproto::Seen seen;
+    auto hear = [&] { JsonDocument j; j["t"] = "lights"; j["dial"]["step"] = 10; JsonArray x = j["lights"].to<JsonArray>(); for (auto *l : v) { JsonObject o = x.add<JsonObject>(); o["id"] = l->id; if (l->dial) o["dial"] = true; o["state"]["on"] = l->st.on; o["state"]["bri"] = l->st.bri; } k.hear(j.as<JsonObjectConst>(), now); };
+    auto take = [&](const std::string &s) { JsonDocument j; deserializeJson(j, s); JsonObjectConst m = j.as<JsonObjectConst>(); if (!seen.fresh(m["s"] | 0u, m["n"] | 0u)) return; int on = -1, any = -1; dialproto::eachLevel(m, [&](const char *id, int x) { for (auto *l : v) if (l->id == id && l->dial) { if (x > any) any = x; if (l->st.on && x > on) on = x; } }); dialproto::matchTo(v, on >= 0 ? on : any, 6); };
+    auto run = [&](int ms) { for (int i = 0; i < ms; i += 2) { now += 2; int was = b.st.bri; if (k.tick(now) != Core::NOTHING) take(k.levels()); if (now % 20 == 0) dialproto::glideAll(v); if (abs(b.st.bri - was) > jump) jump = abs(b.st.bri - was); if (now % 120 == 0) hear(); } };
+    hear(); dialproto::matchTo(v, dialproto::matchLevel(v, (ML *)nullptr), 2); run(300);
+    ok("match on: fades, not there yet at 0.3 s", b.st.bri > 60 && b.st.bri < 80 && jump <= 2); run(2500);
+    ok("then all ticked are at the brightest one that's on", a.st.bri == 80 && b.st.bri == 80 && c.st.bri == 80);
+    ok("the light that's off stays off, the unticked one stays put", !c.st.on && !c.dirty && d.st.bri == 66);
+    k.turn(-1, now); run(300); ok("one 10% click: all at 70", a.st.bri == 70 && b.st.bri == 70 && c.st.bri == 70); run(2000);
+    d.dial = true; dialproto::goTo(&d, dialproto::matchLevel(v, &d), 2); hear(); run(1500); ok("a light ticked later joins them", d.st.bri == 70);
+    jump = 0; b.st.bri = 20; hear(); k.turn(1, now); run(300); ok("a turn brings a stray one back, fading", a.st.bri == 80 && b.st.bri == 80 && jump <= 6);
+    for (int i = 0; i < 12; i++) { k.turn(-1, now); run(60); } run(300); ok("down to 0 together", a.st.bri == 0 && b.st.bri == 0 && d.st.bri == 0);
+    for (int i = 0; i < 12; i++) { k.turn(1, now); run(60); } run(2500); ok("up to 100 together", a.st.bri == 100 && b.st.bri == 100 && d.st.bri == 100);
+    a.conn = b.conn = d.conn = false; ok("nothing connected: a light coming on keeps its own level", dialproto::matchLevel(v, &a, true) == -1);
+  }
   printf(bad ? "%d FAILED\n" : "all good\n", bad);
   return bad;
 }

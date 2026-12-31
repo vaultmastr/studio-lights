@@ -8,7 +8,7 @@
 //   app -> hub  {"t":"set","id":"<id>","on":true,"mode":"cct"|"hsi","bri":0-100,"cct":K,"gm":-50..50,"hue":0-360,"sat":0-100}
 //               {"t":"scan"}   {"t":"forget","id":"<id>"}   {"t":"config","id":"<id>","name":"..","cfg":{..}}
 //               {"t":"wifi","ssid":"..","pass":".."}   {"t":"update"}
-//               {"t":"config","id":"<id>","dial":bool}: ticked for the dial   {"t":"dialcfg","lock":bool,"step":1-20}: knob press does nothing, % per click
+//               {"t":"config","id":"<id>","dial":bool}: ticked for the dial   {"t":"dialcfg","lock":bool,"step":1-20,"match":bool}: knob press does nothing, % per click, Match all
 //   dial -> hub {"t":"dial"} once linked, then {"t":"dim",..} (see common/DialProto)
 //   hub -> app  {"t":"hello","name":"..","kind":"hub","version":"..","wifi":"..","ip":"..","online":bool}
 //               {"t":"lights","lights":[{id,name,kind,connected,error,progress,mac,caps:{rgb,gm,cctMin,cctMax},cfg:{..},state:{..}}]}
@@ -71,6 +71,7 @@ struct Light {
   String bleName, name;
   String role, tag;  // shown in the app: role badge ("KEY") and tag colour ("#5B8CFF")
   bool dial = false;  // ticked for the dial box: its knob changes this light
+  int glide = -1, glideBy = 2;  // Match all: fading to this brightness, by this much every 20 ms (-1: not fading)
   bool tell = false; uint32_t toldAt = 0;  // the dial changed it: the phones (and extender) still have to hear
   std::vector<Packet> out; uint32_t nextAt = 0, powerAt = 0;  // writer task only: packets still to send, and when
   NeewerCfg cfg;
@@ -99,6 +100,7 @@ struct Light {
   String via; uint32_t viaSeen = 0; int8_t viaRssi = 0;
   // On an extender: the main hub (or another extender) holds it; when it last became free.
   bool elsewhere = false, repC = false; uint32_t freeSince = 0;
+  bool reached() const { return ctl != nullptr || via.length(); }
 };
 
 static std::vector<Light *> lights;
@@ -112,6 +114,8 @@ static uint32_t lastUserCmd = 0;
 // The dial box (firmware/dial): linked over the WebSocket, levels over UDP (see DialProto.h).
 static bool dialLock = false;  // pressing the knob does nothing
 static int dialStep = 1;       // % per click of the knob
+static bool dialMatch = false; // Match all: every ticked light has the same brightness (see DialProto.h)
+static const int MATCH_FADE = 2, TURN_FADE = 6;  // % per 20 ms: switching it on fades softly, a turn keeps up with the knob
 static std::vector<uint32_t> dialCids;
 static AsyncUDP dialUdp;
 static dialproto::Seen dialSeen;
@@ -233,7 +237,7 @@ static bool isAway(const Light *l) {
 static String lightsJson() {
   JsonDocument doc;
   doc["t"] = "lights";
-  doc["dial"]["on"] = studionet::dialLinks > 0; doc["dial"]["lock"] = dialLock; doc["dial"]["step"] = dialStep;
+  doc["dial"]["on"] = studionet::dialLinks > 0; doc["dial"]["lock"] = dialLock; doc["dial"]["step"] = dialStep; doc["dial"]["match"] = dialMatch;
   JsonArray arr = doc["lights"].to<JsonArray>();
   Lock lk;
   for (auto *l : lights) {
@@ -414,7 +418,15 @@ static void handleDim(JsonObjectConst m) {
   {
     Lock lk;
     if (!dialSeen.fresh(m["s"] | 0u, m["n"] | 0u)) return;
-    dialproto::eachLevel(m, [](const char *id, int v) {
+    if (dialMatch) {  // one level for all: the brightest one that's on
+      int on = -1, any = -1;
+      dialproto::eachLevel(m, [&](const char *id, int v) {
+        Light *l = findLight(id);
+        if (!l || !l->dial) return;
+        any = max(any, v); if (l->st.on) on = max(on, v);
+      });
+      dialproto::matchTo(lights, on >= 0 ? on : any, TURN_FADE);
+    } else dialproto::eachLevel(m, [](const char *id, int v) {
       Light *l = findLight(id);
       if (l && l->dial && l->st.bri != v) { l->st.bri = v; l->dirty = l->tell = true; }
     });
@@ -485,6 +497,13 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
   if (t == "dialcfg") {
     if (m["lock"].is<bool>()) { dialLock = m["lock"]; prefs.putBool("diallock", dialLock); }
     if (m["step"].is<int>()) { dialStep = clampi(m["step"], 1, 20); prefs.putInt("dialstep", dialStep); }
+    if (m["match"].is<bool>()) {
+      dialMatch = m["match"]; prefs.putBool("dialmatch", dialMatch);
+      Lock lk;
+      if (dialMatch) dialproto::matchTo(lights, dialproto::matchLevel(lights, (Light *)nullptr), MATCH_FADE);
+      else for (auto *l : lights) l->glide = -1;
+      markSave();
+    }
     listDirty = true; return;
   }
   if (t == "ping") { client->text("{\"t\":\"pong\",\"n\":" + String((uint32_t)(m["n"] | 0)) + "}"); return; }
@@ -523,6 +542,7 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
     if (!l) return;
     if (t == "set") {
       bool wasOn = l->st.on;
+      l->glide = -1;
       stateFromJson(l->st, m.as<JsonVariantConst>());
       if (l->st.on != wasOn) l->powerDirty = true;
       l->dirty = true;
@@ -530,7 +550,11 @@ static void handleMsg(AsyncWebSocketClient *client, const char *data, size_t len
       if (m["name"].is<const char *>()) l->name = m["name"].as<String>();
       if (m["role"].is<const char *>()) l->role = m["role"].as<String>().substring(0, 8);
       if (m["tag"].is<const char *>()) l->tag = m["tag"].as<String>().substring(0, 9);
-      if (m["dial"].is<bool>()) l->dial = m["dial"];
+      if (m["dial"].is<bool>()) {
+        l->dial = m["dial"]; l->glide = -1;
+        int v = l->dial && dialMatch ? dialproto::matchLevel(lights, l) : -1;
+        if (v >= 0) dialproto::goTo(l, v, MATCH_FADE);  // joins the others
+      }
       if (!m["cfg"].is<JsonObject>() && !m["name"].is<const char *>()) { listDirty = true; markSave(); return; }  // looks only: no need to re-send to the light
       if (m["cfg"].is<JsonObject>() && l->kind == Kind::Neewer) cfgFromJson(l->cfg, m["cfg"]);
       l->dirty = true; l->powerDirty = true; listDirty = true;
@@ -1128,6 +1152,8 @@ static void writerTask(void *) {
       l->writing = false;
       any = true;
     }
+    static uint32_t glideAt = 0;
+    if (millis() - glideAt >= dialproto::GLIDE_MS) { glideAt = millis(); Lock lk; dialproto::glideAll(lights); }
     tellDialed();
     vTaskDelay(pdMS_TO_TICKS(any ? 1 : 4));
   }
@@ -1457,7 +1483,7 @@ void setup() {
   loadLights();
   ws.onEvent(onWsEvent);
   studionet::server.on("/log", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", logText()); });
-  dialLock = prefs.getBool("diallock", false); dialStep = clampi(prefs.getInt("dialstep", 1), 1, 20);
+  dialLock = prefs.getBool("diallock", false); dialStep = clampi(prefs.getInt("dialstep", 1), 1, 20); dialMatch = prefs.getBool("dialmatch", false);
   studionet::start();
   if (!isExt && dialUdp.listen(dialproto::PORT)) dialUdp.onPacket([](AsyncUDPPacket &p) {
     JsonDocument m;
@@ -1579,6 +1605,7 @@ void loop() {
     if (!l->ctl && !away && !scanning && (settingUp || !studionet::hotspotBusy()) && (l->heard || millis() - l->lastTry > (settingUp ? 4000 : retryWait(l)))) {
       l->lastTry = millis(); l->tries++; l->heard = false;
       hlog("Connecting %s…\n", l->name.c_str());
+      if (dialMatch && l->dial) { Lock lk; int v = dialproto::matchLevel(lights, l, true); if (v >= 0 && l->glide < 0 && l->st.bri != v) { l->st.bri = v; l->tell = true; } }
       if (l->kind == Kind::SmallRig) connectSmallRig(l); else connectNeewer(l);
       listDirty = true;
       if (l->ctl) {

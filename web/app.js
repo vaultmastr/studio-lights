@@ -1000,6 +1000,11 @@ function fxStop(restore = true) {
 // A light you change by hand leaves the effect (and keeps what you set).
 function fxRelease(id) { if (!fxRun.running) return; fxRun.lights = fxRun.lights.filter((x) => x.id !== id); fx.keep?.delete(id); if (!fxRun.lights.length) fxStop(false); }
 
+// The demo's stand-in for what the hub does.
+function demoMatch(except) {
+  const ls = visible().filter((l) => l.dial), pickFrom = ls.filter((l) => l !== except), on = pickFrom.filter((l) => l.state.on);
+  const v = Math.max(...(on.length ? on : pickFrom).map((l) => l.state.bri)); if (v >= 0) for (const l of ls) l.set({ bri: v });
+}
 const svc = {
   onChange(f) { listeners.add(f); },
   get demo() { return demo; },
@@ -1019,6 +1024,11 @@ const svc = {
     fxRelease(id);
     if ('bri' in patch) delete l.trim;
     l.set(UI2(patch)); setLive(null);
+    // Match all: moving one ticked light moves the others with it. (Scenes and effects still set each light.)
+    if ('bri' in patch && l.dial && svc.dial?.match) for (const x of visible()) {
+      if (x === l || !x.dial || !controllable(x)) continue;
+      x.touched = l.touched; fxRelease(x.id); delete x.trim; x.set({ bri: l.state.bri });
+    }
   },
   fix(id) { const l = get(id); const st = l && statusOf(l); if (st?.run) st.run(); changed(); },
   rename(id, name) {
@@ -1028,13 +1038,18 @@ const svc = {
   setRole(id, role) { const l = get(id); if (l) setMeta(l, { role }); },
   setTag(id, tag) { const l = get(id); if (l) setMeta(l, { tag }); },
   // the dial box: which lights its knob changes, and whether pressing it switches them
-  get dial() { return demo ? { on: true, lock: !!demoHub.dialLock, step: demoHub.dialStep || 1 } : (ctrl === 'hub' && theHub()?.dial) || null; },
+  get dial() { return demo ? { on: true, lock: !!demoHub.dialLock, step: demoHub.dialStep || 1, match: !!demoHub.dialMatch } : (ctrl === 'hub' && theHub()?.dial) || null; },
   setDial(id, on) {
     const l = get(id); if (!l) return;
-    l.dial = !!on; if (l instanceof HubLight) l.hub.send({ t: 'config', id: l.remoteId, dial: l.dial }); changed();
+    l.dial = !!on; if (l instanceof HubLight) l.hub.send({ t: 'config', id: l.remoteId, dial: l.dial }); else if (l.dial && demoHub.dialMatch) demoMatch(l); changed();
   },
   setDialStep(step) { // % per click of the knob
     if (demo) demoHub.dialStep = step; else { const h = theHub(); if (!h?.dial) return; h.dial.step = step; h.send({ t: 'dialcfg', step }); }
+    changed();
+  },
+  // Match all: every ticked light at the same brightness. The hub does the matching and fades them there.
+  setDialMatch(match) {
+    if (demo) { demoHub.dialMatch = match; if (match) demoMatch(); } else { const h = theHub(); if (!h?.dial) return; h.dial.match = match; h.send({ t: 'dialcfg', match }); }
     changed();
   },
   setDialLock(lock) {
