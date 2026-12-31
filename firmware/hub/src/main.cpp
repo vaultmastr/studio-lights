@@ -1605,7 +1605,7 @@ void loop() {
     if (!l->ctl && !away && !scanning && (settingUp || !studionet::hotspotBusy()) && (l->heard || millis() - l->lastTry > (settingUp ? 4000 : retryWait(l)))) {
       l->lastTry = millis(); l->tries++; l->heard = false;
       hlog("Connecting %s…\n", l->name.c_str());
-      if (dialMatch && l->dial) { Lock lk; int v = dialproto::matchLevel(lights, l, true); if (v >= 0 && l->glide < 0 && l->st.bri != v) { l->st.bri = v; l->tell = true; } }
+      if (!isExt && dialMatch && l->dial) { Lock lk; int v = dialproto::matchLevel(lights, l, true); if (v >= 0 && l->glide < 0 && l->st.bri != v) { l->st.bri = v; l->tell = true; } }
       if (l->kind == Kind::SmallRig) connectSmallRig(l); else connectNeewer(l);
       listDirty = true;
       if (l->ctl) {
